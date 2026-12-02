@@ -26,8 +26,10 @@
     "@aws-sdk/client-cognito-identity-provider": "^3.1164.0",
     "@aws-sdk/client-dynamodb": "^3.1164.0",
     "@aws-sdk/client-s3": "^3.1175.0",
+    "@aws-sdk/client-secrets-manager": "^3.1183.0",
     "@aws-sdk/lib-dynamodb": "^3.1164.0",
     "aws-cdk-lib": "^2.275.0",
+    "aws-jwt-verify": "^5.2.1",
     "constructs": "^10.4.2",
     "mailparser": "^3.15.0",
     "source-map-support": "^0.5.21"

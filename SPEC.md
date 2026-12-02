@@ -186,3 +186,22 @@ A personal/family to-do app for browser (laptop and phone). Served at
   only ends the dictation, you then check the text and add it. The title is the first
   80 characters cut at a whole word. When it had to be cut, the full text goes
   into the notes. It listens in the phone's language.
+
+## MCP connector
+
+- Any MCP client (Claude, ChatGPT, Cursor, VS Code, Claude Code, ...) can work on
+  your todos through a connector. Add a custom MCP server with the address
+  `https://mcp.<domain>/mcp` (the site's address with `mcp.` in front, ending in
+  `/mcp`) and sign in with your normal account.
+- Before signing in you see which app is asking and where it will send you back
+  to (the app chooses its own name, which is not checked), and you can cancel. A
+  sign-in link someone else made does not work in your browser: only the browser
+  that showed you this page can finish the sign-in.
+- The app acts **as you**: your role and your lists, nothing more. A guest sees
+  shared lists only, and nobody sees a list they are not a member of. There are
+  no separate keys or passwords.
+- It can list lists, folders and items (also the agenda and priorities), create,
+  change, complete and reopen items, move them between lists, add subitems and
+  complete them, create, rename and move lists, and create and rename folders.
+  It **cannot delete** anything.
+- Signing out everywhere, or disabling an account, ends an app's access too.

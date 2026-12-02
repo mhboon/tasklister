@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as path from 'path';
 import { Stack, StackProps, RemovalPolicy, Duration, CfnOutput } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
@@ -22,8 +23,11 @@ export interface BackendStackProps extends StackProps {
 
 export class TasklisterBackendStack extends Stack {
   /** Shared with the mail stack, which reads and writes the same tables. */
-  public readonly tables: Record<'users' | 'lists' | 'members' | 'items' | 'mailboxes', dynamodb.Table>;
+  public readonly tables: Record<'users' | 'folders' | 'lists' | 'members' | 'items' | 'mailboxes', dynamodb.Table>;
   public readonly userPool: cognito.UserPool;
+  /** Sign-in for the MCP connector (only when the site has a domain). */
+  public readonly mcpClient?: cognito.UserPoolClient;
+  public readonly authBaseUrl?: string;
 
   constructor(scope: Construct, id: string, props?: BackendStackProps) {
     super(scope, id, props);
@@ -70,7 +74,7 @@ export class TasklisterBackendStack extends Stack {
     });
     const cfnMailboxes = mailboxesTable.node.defaultChild as dynamodb.CfnTable;
     cfnMailboxes.timeToLiveSpecification = { attributeName: 'expiresAt', enabled: true };
-    this.tables = { users: usersTable, lists: listsTable, members: membersTable, items: itemsTable, mailboxes: mailboxesTable };
+    this.tables = { users: usersTable, folders: foldersTable, lists: listsTable, members: membersTable, items: itemsTable, mailboxes: mailboxesTable };
 
     // ---- Cognito ----
     // Sign-in is by email + password, and only for accounts an admin has
@@ -102,6 +106,33 @@ export class TasklisterBackendStack extends Stack {
       refreshTokenValidity: Duration.days(30),
     });
 
+    // ---- Sign-in for the MCP connector ----
+    // Cognito's own login page (a prefix domain, named after a hash of the site domain so it is unique
+    // without containing anything personal) and a separate public app client for MCP clients. Its one
+    // return address is the MCP server's own /callback, which passes people on to the client they came
+    // from. The web app's client is untouched. AppSync only accepts the web client's tokens (appIdClientRegex) and
+    // the MCP server only accepts the MCP client's, so a token of one is refused by the other.
+    if (props?.mailDomain) {
+      const prefix = `tasklister-${createHash('sha256').update(props.mailDomain).digest('hex').slice(0, 8)}`;
+      this.authBaseUrl = userPool.addDomain('AuthDomain', { cognitoDomain: { domainPrefix: prefix } }).baseUrl();
+      this.mcpClient = userPool.addClient('McpClient', {
+        generateSecret: false,
+        oAuth: {
+          flows: { authorizationCodeGrant: true },
+          scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL],
+          callbackUrls: [`https://mcp.${props.mailDomain}/callback`],
+        },
+        supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+        accessTokenValidity: Duration.hours(1),
+        idTokenValidity: Duration.hours(1),
+        refreshTokenValidity: Duration.days(30),
+        preventUserExistenceErrors: true,
+      });
+      // Left unset, Cognito allows SRP and custom sign-in with this client id. It signs in through the hosted
+      // login page only; the one flow it needs besides that is refreshing a token.
+      (this.mcpClient.node.defaultChild as cognito.CfnUserPoolClient).explicitAuthFlows = ['ALLOW_REFRESH_TOKEN_AUTH'];
+    }
+
     // ---- AppSync ----
     const api = new appsync.GraphqlApi(this, 'Api', {
       name: 'tasklister-api',
@@ -109,7 +140,8 @@ export class TasklisterBackendStack extends Stack {
       authorizationConfig: {
         defaultAuthorization: {
           authorizationType: appsync.AuthorizationType.USER_POOL,
-          userPoolConfig: { userPool },
+          // Only the web app's own sign-in. The pool also has the MCP client, whose tokens must never work here.
+          userPoolConfig: { userPool, appIdClientRegex: `^${userPoolClient.userPoolClientId}$` },
         },
       },
       logConfig: { fieldLogLevel: appsync.FieldLogLevel.ERROR },

@@ -18,6 +18,7 @@ EventBridge (daily 03:00 UTC) ──► RecurringFn (Lambda) ──► DynamoDB
 | `TasklisterCertStack` | us-east-1 | ACM certificate for `<your-domain>` (CloudFront requires us-east-1), DNS-validated in the existing `<your-zone>` zone |
 | `TasklisterWebStack` | eu-west-1 | S3, CloudFront + security headers/CSP, Route 53 A/AAAA, deploy of `web/dist` |
 | `TasklisterMailStack` | eu-west-1 | items by email: S3 bucket (mail kept ≤1 day), SES receipt rule set (made the active one), `GateFn` + `ProcessFn`, MX record for the site domain |
+| `TasklisterMcpStack` | eu-west-1 | the MCP connector: `McpFn` behind an HTTP API at `mcp.<your-domain>` (own certificate, execute-api address off, throttled), Route 53 alias |
 | `TasklisterGithubOidcStack` | eu-west-1 | one-time: deploy role for GitHub Actions. Reuses the account's existing GitHub OIDC provider (an account can have only one) |
 
 The web stacks need a concrete `env` for cross-region references, taken from
@@ -60,6 +61,55 @@ SES allows one active receipt rule set per region and account, so the stack acti
 
 Ids are time-sortable (`base36 time + random`), so key order is creation order.
 All tables: pay-per-request, `RETAIN`, deletion protection, point-in-time recovery.
+
+## MCP connector (any MCP client)
+
+`McpFn` is a stateless MCP server (JSON-RPC over HTTPS, `POST /mcp`) that lets an MCP client (Claude, ChatGPT,
+Cursor, VS Code, Claude Code, ...) work on a person's todos **as that person**.
+
+- **Sign-in is Cognito's login page** with a separate public app client (`McpClient`, authorization code + PKCE,
+  refresh only otherwise: no SRP or password sign-in with this client id) whose only return address is the server's
+  own `/callback`. The two clients' tokens don't work for each other: the MCP server checks `client_id`, and the app's
+  AppSync API only accepts the web client's tokens (`appIdClientRegex`, covered by a test).
+- **The server is the OAuth front for Cognito**, because MCP clients register themselves on the fly, return to
+  addresses Cognito has never heard of (including a random port on the user's own computer) and send an RFC 8707
+  `resource` parameter, none of which Cognito supports:
+  - `POST /register`: the `client_id` is a **signed token** (HMAC-SHA256, key in Secrets Manager) holding the
+    client's return addresses and name. Nothing is stored. Allowed return addresses: `https`, `http` on
+    localhost/127.0.0.1/[::1], or an app scheme that is a known MCP client's (`cursor`, `vscode`, `claude`, ...) or
+    reverse-DNS style (`com.example.app`). Never schemes that run code or open a browser (`javascript:`,
+    `microsoft-edge:`, `intent:` ...), never a fragment or credentials. Format characters (bidi overrides) are
+    stripped from the app's name.
+  - `GET /authorize`: checks the client and PKCE (S256 only), then shows a **consent page** naming the app and
+    where it will send the person back to. This is the defence against someone registering an app that points at
+    their own address and sending a login link. The page is framed by nothing and runs no script. It also sets
+    a short-lived `__Host-` cookie holding a random nonce (one cookie per sign-in, named after the nonce's hash, so two
+    sign-ins in one browser don't disturb each other); only the nonce's hash goes into the signed request.
+  - `POST /authorize/consent`: needs that cookie (and refuses a form posted from another site). "Allow" goes to
+    Cognito with `/callback` as the return address, the client's own PKCE challenge and a signed, expiring
+    `state` holding the client's address, its state and the nonce hash. The cookie is issued again then, so the time
+    to sign in (a first sign-in includes choosing a password) starts at that moment; "cancel" goes back to the client with
+    `access_denied`.
+  - `GET /callback`: verifies the state **and that this browser holds the matching cookie**, then passes Cognito's
+    code on to the client's registered address and clears the cookie. Without the cookie binding, someone could do the
+    consent step themselves and send the Cognito link to a victim, whose sign-in would then be delivered to the
+    attacker's app (PKCE doesn't help: the attacker chooses the challenge).
+  - `POST /token`: rebuilt for Cognito from known fields only (so `resource` is dropped), with `/callback` as
+    redirect address and the client's verifier, which **Cognito checks** (PKCE is the only thing that binds a code to
+    the client that asked for it). The **ID token is removed from the answer**: the app's own API would accept it as
+    the person's full login. The **refresh token is sealed** (AES-256-GCM, key derived from the signing secret, bound
+    to the client it was issued to): a client holding Cognito's own refresh token could go to Cognito directly, outside
+    this server, so only this server can redeem the one clients get. Tokens are never logged.
+  - Signed tokens carry a purpose, so a client id, a consent request and a sign-in state can't stand in for each
+    other. A loopback address registered without a port may come back on any port (RFC 8252); every other address
+    must match exactly.
+- **Each request**: the access token is verified (signature, issuer, expiry, client), the account is looked up
+  (an access token has no e-mail address; this also catches disabled accounts) and the **same handlers as the app**
+  are called in-process with that person's role (from the token's groups) and memberships. Access rules therefore
+  live in one place: guests see shared lists only, nobody sees a list they are not a member of.
+- A 401 carries `WWW-Authenticate: Bearer resource_metadata=...`, which is how a client finds where to sign in.
+- No tool deletes anything. The API is throttled (20 requests a second) at API Gateway, and a request may hold at most
+  10 messages, answered one after another.
 
 ## Backups
 
