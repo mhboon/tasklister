@@ -15,7 +15,9 @@ test('discovery documents point at each other and at the /mcp address', () => {
   assert.deepEqual(prm.authorization_servers, [BASE]);
   const as = authorizationServerMetadata(BASE);
   assert.equal(as.issuer, BASE);
-  assert.ok(as.authorization_endpoint.startsWith(BASE) && as.token_endpoint.startsWith(BASE) && as.registration_endpoint.startsWith(BASE));
+  assert.equal(as.authorization_endpoint, `${BASE}/authorize`);
+  assert.equal(as.token_endpoint, `${BASE}/token`);
+  assert.equal(as.registration_endpoint, `${BASE}/register`);
   assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
   assert.ok(!as.scopes_supported.includes('offline_access'), 'Cognito would refuse offline_access');
 });
@@ -141,7 +143,8 @@ test('discovery and the OAuth endpoints answer over HTTP', async () => {
 
   const auth = await call(ev('GET', '/authorize', { queryStringParameters: goodQuery }));
   assert.equal(auth.statusCode, 302);
-  assert.ok(auth.headers!.location.startsWith('https://login.example/oauth2/authorize?'));
+  const to = new URL(auth.headers!.location);
+  assert.equal(`${to.origin}${to.pathname}`, 'https://login.example/oauth2/authorize');
   assert.equal((await call(ev('GET', '/authorize', { queryStringParameters: { ...goodQuery, redirect_uri: 'https://evil.example' } }))).statusCode, 400);
   assert.equal((await call(ev('POST', '/token', { body: 'grant_type=client_credentials&client_id=client123' }))).statusCode, 400);
 });
