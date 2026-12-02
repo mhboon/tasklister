@@ -18,6 +18,7 @@ EventBridge (daily 03:00 UTC) ──► RecurringFn (Lambda) ──► DynamoDB
 | `TasklisterCertStack` | us-east-1 | ACM certificate for `<your-domain>` (CloudFront requires us-east-1), DNS-validated in the existing `<your-zone>` zone |
 | `TasklisterWebStack` | eu-west-1 | S3, CloudFront + security headers/CSP, Route 53 A/AAAA, deploy of `web/dist` |
 | `TasklisterMailStack` | eu-west-1 | items by email: S3 bucket (mail kept ≤1 day), SES receipt rule set (made the active one), `GateFn` + `ProcessFn`, MX record for the site domain |
+| `TasklisterMcpStack` | eu-west-1 | the Claude connector: `McpFn` behind an HTTP API at `mcp.<your-domain>` (own certificate, execute-api address off, throttled), Route 53 alias |
 | `TasklisterGithubOidcStack` | eu-west-1 | one-time: deploy role for GitHub Actions. Reuses the account's existing GitHub OIDC provider (an account can have only one) |
 
 The web stacks need a concrete `env` for cross-region references, taken from
@@ -60,6 +61,25 @@ SES allows one active receipt rule set per region and account, so the stack acti
 
 Ids are time-sortable (`base36 time + random`), so key order is creation order.
 All tables: pay-per-request, `RETAIN`, deletion protection, point-in-time recovery.
+
+## Claude connector (MCP)
+
+`McpFn` is a stateless MCP server (JSON-RPC over HTTPS, `POST /mcp`) that lets Claude work on a person's todos
+**as that person**.
+
+- **Sign-in is Cognito's login page** with a separate public app client (`McpClient`, authorization code + PKCE,
+  allowed to return only to Claude's callback addresses). The web app's client is not involved and tokens of one
+  are refused by the other (`client_id` is checked).
+- **The server fronts the OAuth endpoints**, because Claude sends an RFC 8707 `resource` parameter and registers
+  itself automatically, neither of which Cognito handles: it serves the discovery documents, answers `/register`
+  with the one fixed public client (only for Claude's callback addresses), redirects `/authorize` to Cognito and
+  forwards `/token` to it, dropping `resource`. Tokens pass through and are never logged.
+- **Each request**: the access token is verified (signature, issuer, expiry, client), the account is looked up
+  (an access token has no e-mail address; this also catches disabled accounts) and the **same handlers as the app**
+  are called in-process with that person's role (from the token's groups) and memberships. Access rules therefore
+  live in one place: guests see shared lists only, nobody sees a list they are not a member of.
+- A 401 carries `WWW-Authenticate: Bearer resource_metadata=...`, which is how Claude finds where to sign in.
+- No tool deletes anything.
 
 ## Backups
 

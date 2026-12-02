@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as path from 'path';
 import { Stack, StackProps, RemovalPolicy, Duration, CfnOutput } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
@@ -11,6 +12,7 @@ import * as backup from 'aws-cdk-lib/aws-backup';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
+import { ALLOWED_REDIRECTS } from '../lambda/mcp/oauth';
 
 const SCHEMA = path.join(__dirname, '../graphql/schema.graphql');
 const TIME_ZONE = 'Europe/Amsterdam';
@@ -22,8 +24,11 @@ export interface BackendStackProps extends StackProps {
 
 export class TasklisterBackendStack extends Stack {
   /** Shared with the mail stack, which reads and writes the same tables. */
-  public readonly tables: Record<'users' | 'lists' | 'members' | 'items' | 'mailboxes', dynamodb.Table>;
+  public readonly tables: Record<'users' | 'folders' | 'lists' | 'members' | 'items' | 'mailboxes', dynamodb.Table>;
   public readonly userPool: cognito.UserPool;
+  /** Sign-in for the Claude connector (only when the site has a domain). */
+  public readonly mcpClient?: cognito.UserPoolClient;
+  public readonly authBaseUrl?: string;
 
   constructor(scope: Construct, id: string, props?: BackendStackProps) {
     super(scope, id, props);
@@ -70,7 +75,7 @@ export class TasklisterBackendStack extends Stack {
     });
     const cfnMailboxes = mailboxesTable.node.defaultChild as dynamodb.CfnTable;
     cfnMailboxes.timeToLiveSpecification = { attributeName: 'expiresAt', enabled: true };
-    this.tables = { users: usersTable, lists: listsTable, members: membersTable, items: itemsTable, mailboxes: mailboxesTable };
+    this.tables = { users: usersTable, folders: foldersTable, lists: listsTable, members: membersTable, items: itemsTable, mailboxes: mailboxesTable };
 
     // ---- Cognito ----
     // Sign-in is by email + password, and only for accounts an admin has
@@ -101,6 +106,28 @@ export class TasklisterBackendStack extends Stack {
       preventUserExistenceErrors: true,
       refreshTokenValidity: Duration.days(30),
     });
+
+    // ---- Sign-in for the Claude connector ----
+    // Cognito's own login page (a prefix domain, named after a hash of the site domain so it is unique
+    // without containing anything personal) and a separate public app client that may only send people
+    // back to Claude. The web app's client is untouched, and tokens of one are refused by the other.
+    if (props?.mailDomain) {
+      const prefix = `tasklister-${createHash('sha256').update(props.mailDomain).digest('hex').slice(0, 8)}`;
+      this.authBaseUrl = userPool.addDomain('AuthDomain', { cognitoDomain: { domainPrefix: prefix } }).baseUrl();
+      this.mcpClient = userPool.addClient('McpClient', {
+        generateSecret: false,
+        oAuth: {
+          flows: { authorizationCodeGrant: true },
+          scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL],
+          callbackUrls: [...ALLOWED_REDIRECTS],
+        },
+        supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+        accessTokenValidity: Duration.hours(1),
+        idTokenValidity: Duration.hours(1),
+        refreshTokenValidity: Duration.days(30),
+        preventUserExistenceErrors: true,
+      });
+    }
 
     // ---- AppSync ----
     const api = new appsync.GraphqlApi(this, 'Api', {

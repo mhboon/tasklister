@@ -186,3 +186,20 @@ A personal/family to-do app for browser (laptop and phone). Served at
   only ends the dictation, you then check the text and add it. The title is the first
   80 characters cut at a whole word. When it had to be cut, the full text goes
   into the notes. It listens in the phone's language.
+
+## Claude connector
+
+- Claude can work on your todos through a connector. In Claude, add a custom
+  connector with the address `https://mcp.<domain>/mcp` (the site's address with
+  `mcp.` in front, ending in `/mcp`) and sign in with your normal account.
+- Claude acts **as you**: your role and your lists, nothing more. A guest sees
+  shared lists only, and nobody sees a list they are not a member of. There are
+  no separate keys or passwords.
+- Claude can list lists, folders and items (also the agenda and priorities),
+  create, change, complete and reopen items, move them between lists, add
+  subitems and complete them, create, rename and move lists, and create and
+  rename folders. It **cannot delete** anything.
+- Signing out everywhere, or disabling an account, ends Claude's access too.
+- Claude Code on a laptop is not supported (it needs a callback address that
+  Cognito can't match).
+

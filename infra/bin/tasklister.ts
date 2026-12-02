@@ -3,6 +3,7 @@ import 'source-map-support/register';
 import * as cdk from 'aws-cdk-lib';
 import { TasklisterBackendStack } from '../lib/backend-stack';
 import { TasklisterMailStack } from '../lib/mail-stack';
+import { TasklisterMcpStack } from '../lib/mcp-stack';
 import { TasklisterCertStack, TasklisterWebStack } from '../lib/web-stack';
 import { GithubOidcStack } from '../lib/github-oidc-stack';
 
@@ -45,6 +46,7 @@ if (hostedZoneId) {
     siteDomain,
   });
   new TasklisterMailStack(app, 'TasklisterMailStack', { env: { account, region }, backend, hostedZoneId, zoneName, mailDomain: siteDomain });
+  new TasklisterMcpStack(app, 'TasklisterMcpStack', { env: { account, region }, backend, hostedZoneId, zoneName, mcpDomain: `mcp.${siteDomain}` });
   new TasklisterWebStack(app, 'TasklisterWebStack', {
     env: { account, region },
     crossRegionReferences: true,
