@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { notExpired, sign, verify } from './signing';
 
 /**
@@ -20,8 +20,10 @@ import { notExpired, sign, verify } from './signing';
  * Without that, someone could do the consent step themselves and send the Cognito link to a victim.
  */
 
-export const COOKIE_NAME = '__Host-mcp_tx';
-export const COOKIE_SECONDS = 600;
+/** One cookie per sign-in, named after the nonce's hash, so two sign-ins in one browser don't disturb each other. */
+export const cookieName = (nonceHash: string): string => `__Host-mcp_tx_${nonceHash.slice(0, 16)}`;
+// Long enough to read the page and then change a temporary password at the first sign-in.
+export const COOKIE_SECONDS = 900;
 
 export const newNonce = (): string => randomBytes(32).toString('base64url');
 export const hashNonce = (nonce: string): string => createHash('sha256').update(nonce).digest('hex');
@@ -35,7 +37,7 @@ export function bindingOk(cookieNonce: string | undefined, hash: unknown): boole
 }
 
 export const SCOPES = ['openid', 'email'];
-const LIFETIME_SECONDS = 600;
+const LIFETIME_SECONDS = 900;
 const MAX_URIS = 5;
 const MAX_URI_LENGTH = 300;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -173,7 +175,7 @@ const expiry = (now: number) => Math.floor(now / 1000) + LIFETIME_SECONDS;
 export interface Consent {
   clientName: string;
   redirectUri: string;
-  /** Signed, expires in ten minutes: what the consent form sends back. */
+  /** Signed, expires in fifteen minutes: what the consent form sends back. */
   request: string;
   /** Goes into the browser's cookie; only its hash is signed into `request`. */
   nonce: string;
@@ -209,14 +211,16 @@ export interface Cognito {
  * address and the client's own PKCE challenge, so Cognito will later check the client's verifier.
  * "Deny" goes back to the client, as OAuth says. Both need the cookie of the browser that saw the page.
  */
-export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cognito, cookieNonce: string | undefined, now = Date.now()): { location: string } | { error: string } {
+export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cognito, cookies: Record<string, string>, now = Date.now()): { location: string; cookie: string; nonce: string; allowed: boolean } | { error: string } {
   const r = verify('request', key, form.get('request'));
   if (!r || !notExpired(r, now) || typeof r.ru !== 'string' || typeof r.cc !== 'string' || !checkRedirectUri(r.ru)) {
     return { error: 'This sign-in request has expired. Please start again from the app.' };
   }
-  if (!bindingOk(cookieNonce, r.nh)) return { error: 'This sign-in request does not belong to this browser. Please start again from the app.' };
+  const name = typeof r.nh === 'string' ? cookieName(r.nh) : '';
+  const nonce = cookies[name];
+  if (typeof r.nh !== 'string' || !nonce || !bindingOk(nonce, r.nh)) return { error: 'This sign-in request does not belong to this browser. Please start again from the app.' };
   const st = typeof r.st === 'string' ? r.st : null;
-  if (form.get('decision') !== 'allow') return { location: withParams(r.ru, { error: 'access_denied', state: st }) };
+  if (form.get('decision') !== 'allow') return { location: withParams(r.ru, { error: 'access_denied', state: st }), cookie: name, nonce, allowed: false };
   const state = sign('state', key, { ru: r.ru, st, nh: r.nh, exp: expiry(now) });
   const q = new URLSearchParams({
     client_id: cognito.clientId,
@@ -227,43 +231,80 @@ export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cogni
     code_challenge: r.cc,
     code_challenge_method: 'S256',
   });
-  return { location: `${cognito.base}/oauth2/authorize?${q.toString()}` };
+  return { location: `${cognito.base}/oauth2/authorize?${q.toString()}`, cookie: name, nonce, allowed: true };
 }
 
 /** Back from Cognito: on to the client's registered address, with Cognito's code (or its error). */
-export function finishSignIn(query: Record<string, string | undefined>, key: Buffer, cookieNonce: string | undefined, now = Date.now()): { location: string } | { error: string } {
+export function finishSignIn(query: Record<string, string | undefined>, key: Buffer, cookies: Record<string, string>, now = Date.now()): { location: string; cookie: string } | { error: string } {
   const s = verify('state', key, query.state);
   if (!s || !notExpired(s, now) || typeof s.ru !== 'string' || !checkRedirectUri(s.ru)) {
     return { error: 'This sign-in has expired. Please start again from the app.' };
   }
   // Only the browser that saw the consent page may finish: otherwise a link made by someone else
   // would deliver your sign-in to their app.
-  if (!bindingOk(cookieNonce, s.nh)) return { error: 'This sign-in does not belong to this browser. Please start again from the app.' };
+  const name = typeof s.nh === 'string' ? cookieName(s.nh) : '';
+  if (typeof s.nh !== 'string' || !bindingOk(cookies[name], s.nh)) return { error: 'This sign-in does not belong to this browser. Please start again from the app.' };
   const st = typeof s.st === 'string' ? s.st : null;
-  if (query.code && /^[\w.~-]{1,2000}$/.test(query.code)) return { location: withParams(s.ru, { code: query.code, state: st }) };
+  if (query.code && /^[\w.~-]{1,2000}$/.test(query.code)) return { location: withParams(s.ru, { code: query.code, state: st }), cookie: name };
   const err = query.error && /^[a-z_]{1,40}$/.test(query.error) ? query.error : 'access_denied';
-  return { location: withParams(s.ru, { error: err, state: st }) };
+  return { location: withParams(s.ru, { error: err, state: st }), cookie: name };
 }
 
 // ---------------------------------------------------------------- token
 
+// ---------------------------------------------------------------- refresh tokens
+
 /**
- * Cognito's token answer without the ID token. An MCP client only needs the access token; an ID token
- * would be accepted by the app's own API as the person's full login. Error answers are left as they are.
+ * Cognito's refresh token is never handed to a client as it is: with it, a client could go to Cognito
+ * directly (outside this server) and get tokens with more reach than this server gives. It is sealed
+ * (AES-256-GCM, key derived from the signing secret, bound to the client it was issued to), so only
+ * this server can redeem it.
  */
-export function withoutIdToken(status: number, body: string): string {
-  if (status !== 200) return body;
+const sealKey = (key: Buffer) => createHmac('sha256', key).update('refresh-token-seal').digest();
+const aad = (clientId: string) => createHash('sha256').update(clientId).digest();
+
+export function sealRefreshToken(token: string, key: Buffer, clientId: string): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', sealKey(key), iv);
+  c.setAAD(aad(clientId));
+  const body = Buffer.concat([c.update(token, 'utf8'), c.final()]);
+  return `v1.${Buffer.concat([iv, c.getAuthTag(), body]).toString('base64url')}`;
+}
+
+/** The Cognito refresh token inside a sealed one, or null (forged, damaged, or another client's). */
+export function openRefreshToken(sealed: unknown, key: Buffer, clientId: string): string | null {
+  if (typeof sealed !== 'string' || !sealed.startsWith('v1.') || sealed.length > 8000) return null;
+  const raw = Buffer.from(sealed.slice(3), 'base64url');
+  if (raw.length < 29) return null;
+  try {
+    const d = createDecipheriv('aes-256-gcm', sealKey(key), raw.subarray(0, 12));
+    d.setAAD(aad(clientId));
+    d.setAuthTag(raw.subarray(12, 28));
+    return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a client gets back from the token endpoint: Cognito's answer without the ID token (the app's own
+ * API would accept it as the person's full login) and with the refresh token sealed. Error answers pass
+ * as they are; a success we can't read is an error, never passed on.
+ */
+export function clientTokenAnswer(status: number, body: string, key: Buffer, clientId: string): { status: number; body: string } {
+  if (status !== 200) return { status, body };
   try {
     const parsed = JSON.parse(body) as Record<string, unknown>;
     delete parsed.id_token;
-    return JSON.stringify(parsed);
+    if (typeof parsed.refresh_token === 'string') parsed.refresh_token = sealRefreshToken(parsed.refresh_token, key, clientId);
+    return { status, body: JSON.stringify(parsed) };
   } catch {
-    return JSON.stringify({ error: 'server_error' }); // never pass on something we can't check
+    return { status: 502, body: JSON.stringify({ error: 'server_error' }) };
   }
 }
 
 /** The form to forward to Cognito's token endpoint, or an error message. */
-export function tokenRequest(form: URLSearchParams, key: Buffer, cognito: Cognito): { form: URLSearchParams } | { error: string } {
+export function tokenRequest(form: URLSearchParams, key: Buffer, cognito: Cognito): { form: URLSearchParams } | { error: string; code?: string } {
   const client = parseClient(form.get('client_id'), key);
   if (!client) return { error: 'unknown client' };
   const out = new URLSearchParams({ client_id: cognito.clientId });
@@ -278,8 +319,8 @@ export function tokenRequest(form: URLSearchParams, key: Buffer, cognito: Cognit
     out.set('redirect_uri', cognito.callback);
     out.set('code_verifier', verifier);
   } else if (grant === 'refresh_token') {
-    const token = form.get('refresh_token');
-    if (!token || token.length > 4000) return { error: 'invalid request' };
+    const token = openRefreshToken(form.get('refresh_token'), key, form.get('client_id') ?? '');
+    if (!token) return { error: 'the refresh token is not valid', code: 'invalid_grant' }; // the client signs in again
     out.set('grant_type', grant);
     out.set('refresh_token', token);
   } else {

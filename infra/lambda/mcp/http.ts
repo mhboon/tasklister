@@ -1,7 +1,7 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { bearerToken, ctxFromToken } from './auth';
 import { consentPage, errorPage } from './consent';
-import { answerConsent, authorizationServerMetadata, COOKIE_NAME, COOKIE_SECONDS, finishSignIn, protectedResourceMetadata, registerClient, startAuthorize, tokenRequest, withoutIdToken } from './oauth';
+import { answerConsent, authorizationServerMetadata, COOKIE_SECONDS, cookieName, finishSignIn, hashNonce, clientTokenAnswer, protectedResourceMetadata, registerClient, startAuthorize, tokenRequest } from './oauth';
 import { handleBatch, MAX_BATCH, type Backend } from './protocol';
 import { runTool, TOOLS } from './tools';
 
@@ -44,11 +44,11 @@ const redirect = (location: string, cookies?: string[]): APIGatewayProxyResultV2
 
 // Lax: sent when Cognito sends the browser back to /callback (a plain navigation), not on a form posted from another site.
 const ATTRS = 'Secure; HttpOnly; Path=/; SameSite=Lax';
-const setBinding = (nonce: string) => `${COOKIE_NAME}=${nonce}; ${ATTRS}; Max-Age=${COOKIE_SECONDS}`;
-const clearBinding = `${COOKIE_NAME}=; ${ATTRS}; Max-Age=0`;
-const readBinding = (event: APIGatewayProxyEventV2): string | undefined =>
-  event.cookies?.map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE_NAME}=`))?.slice(COOKIE_NAME.length + 1) || undefined;
-
+const setBinding = (nonce: string) => `${cookieName(hashNonce(nonce))}=${nonce}; ${ATTRS}; Max-Age=${COOKIE_SECONDS}`;
+const clearBinding = (name: string) => `${name}=; ${ATTRS}; Max-Age=0`;
+/** The sign-in cookies this browser sent (name -> value). */
+const readCookies = (event: APIGatewayProxyEventV2): Record<string, string> =>
+  Object.fromEntries((event.cookies ?? []).map((c) => c.trim()).filter((c) => c.startsWith('__Host-mcp_tx_') && c.includes('=')).map((c) => [c.slice(0, c.indexOf('=')), c.slice(c.indexOf('=') + 1)]));
 /** All routes. `key` supplies the secret that signs client ids, consent requests and sign-in state. */
 export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Buffer>): Promise<APIGatewayProxyResultV2> {
   const base = env('MCP_BASE');
@@ -86,24 +86,29 @@ export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Bu
     const site = event.headers['sec-fetch-site'];
     if (site !== undefined && site !== 'same-origin') return html(400, errorPage('This request did not come from the sign-in page.'));
     const form = new URLSearchParams(body);
-    const r = answerConsent(form, await key(), cognito, readBinding(event));
+    const r = answerConsent(form, await key(), cognito, readCookies(event));
     if ('error' in r) return html(400, errorPage(r.error));
-    return redirect(r.location, form.get('decision') === 'allow' ? undefined : [clearBinding]);
+    // Allow: the cookie is issued again, so the time to sign in (a first sign-in includes choosing a password) starts now.
+    // Cancel: this sign-in's cookie is cleared.
+    return redirect(r.location, [r.allowed ? setBinding(r.nonce) : clearBinding(r.cookie)]);
   }
   if (method === 'GET' && path === '/callback') {
-    const r = finishSignIn(event.queryStringParameters ?? {}, await key(), readBinding(event));
-    return 'error' in r ? html(400, errorPage(r.error)) : redirect(r.location, [clearBinding]);
+    const r = finishSignIn(event.queryStringParameters ?? {}, await key(), readCookies(event));
+    return 'error' in r ? html(400, errorPage(r.error)) : redirect(r.location, [clearBinding(r.cookie)]);
   }
   if (method === 'POST' && path === '/token') {
-    const r = tokenRequest(new URLSearchParams(body), await key(), cognito);
-    if ('error' in r) return json(400, { error: 'invalid_request', error_description: r.error });
+    const form = new URLSearchParams(body);
+    const k = await key();
+    const r = tokenRequest(form, k, cognito);
+    if ('error' in r) return json(400, { error: r.code ?? 'invalid_request', error_description: r.error });
     const res = await fetch(`${cognito.base}/oauth2/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: r.form,
     });
-    // Tokens pass through (minus the ID token) and are never logged.
-    return { statusCode: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' }, body: withoutIdToken(res.status, await res.text()) };
+    // The client gets Cognito's answer without the ID token and with the refresh token sealed. Nothing is logged.
+    const answer = clientTokenAnswer(res.status, await res.text(), k, form.get('client_id') ?? '');
+    return { statusCode: answer.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' }, body: answer.body };
   }
 
   // --- the MCP endpoint
@@ -122,6 +127,7 @@ export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Bu
     }
     const backend: Backend = { tools: TOOLS, callTool: (name, args) => runTool(ctx, name, args) };
     const messages = Array.isArray(message) ? message : [message];
+    if (messages.length === 0) return json(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } });
     const batch = await handleBatch(messages, backend, 'tasklister');
     if ('tooMany' in batch) return json(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: `At most ${MAX_BATCH} messages per request` } });
     const { replies } = batch;

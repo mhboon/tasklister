@@ -83,10 +83,12 @@ Cursor, VS Code, Claude Code, ...) work on a person's todos **as that person**.
   - `GET /authorize`: checks the client and PKCE (S256 only), then shows a **consent page** naming the app and
     where it will send the person back to. This is the defence against someone registering an app that points at
     their own address and sending a login link. The page is framed by nothing and runs no script. It also sets
-    a short-lived `__Host-` cookie holding a random nonce; only the nonce's hash goes into the signed request.
+    a short-lived `__Host-` cookie holding a random nonce (one cookie per sign-in, named after the nonce's hash, so two
+    sign-ins in one browser don't disturb each other); only the nonce's hash goes into the signed request.
   - `POST /authorize/consent`: needs that cookie (and refuses a form posted from another site). "Allow" goes to
     Cognito with `/callback` as the return address, the client's own PKCE challenge and a signed, expiring
-    `state` holding the client's address, its state and the nonce hash; "cancel" goes back to the client with
+    `state` holding the client's address, its state and the nonce hash. The cookie is issued again then, so the time
+    to sign in (a first sign-in includes choosing a password) starts at that moment; "cancel" goes back to the client with
     `access_denied`.
   - `GET /callback`: verifies the state **and that this browser holds the matching cookie**, then passes Cognito's
     code on to the client's registered address and clears the cookie. Without the cookie binding, someone could do the
@@ -95,7 +97,9 @@ Cursor, VS Code, Claude Code, ...) work on a person's todos **as that person**.
   - `POST /token`: rebuilt for Cognito from known fields only (so `resource` is dropped), with `/callback` as
     redirect address and the client's verifier, which **Cognito checks** (PKCE is the only thing that binds a code to
     the client that asked for it). The **ID token is removed from the answer**: the app's own API would accept it as
-    the person's full login. Tokens are never logged.
+    the person's full login. The **refresh token is sealed** (AES-256-GCM, key derived from the signing secret, bound
+    to the client it was issued to): a client holding Cognito's own refresh token could go to Cognito directly, outside
+    this server, so only this server can redeem the one clients get. Tokens are never logged.
   - Signed tokens carry a purpose, so a client id, a consent request and a sign-in state can't stand in for each
     other. A loopback address registered without a port may come back on any port (RFC 8252); every other address
     must match exactly.
