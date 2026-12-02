@@ -7,7 +7,7 @@ import type { ItemDto } from '../shared/items';
 import type { Ctx } from '../shared/types';
 import type { ToolDef, ToolResult } from './protocol';
 
-// Claude says "priority"; the app stores it as `criticality`.
+// MCP clients say "priority"; the app stores it as `criticality`.
 const PRIORITY = { type: ['string', 'null'], enum: ['HIGH', 'MEDIUM', 'LOW', null], description: 'HIGH, MEDIUM or LOW; null for none' };
 const str = (description: string) => ({ type: 'string', description });
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -172,7 +172,7 @@ async function run(ctx: Ctx, name: string, a: Record<string, unknown>): Promise<
   }
 }
 
-/** Runs a tool as this person. Their own mistakes (a missing list, a bad date) come back as text Claude can act on. */
+/** Runs a tool as this person. Their own mistakes (a missing list, a bad date) come back as text the client can act on. */
 export async function runTool(ctx: Ctx, name: string, args: Record<string, unknown>): Promise<ToolResult> {
   try {
     await users.ensureUser(ctx); // first contact creates the user row and Inbox, as in the app

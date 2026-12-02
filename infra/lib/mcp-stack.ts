@@ -7,6 +7,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as targets from 'aws-cdk-lib/aws-route53-targets';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import type { TasklisterBackendStack } from './backend-stack';
@@ -20,7 +21,7 @@ export interface McpStackProps extends StackProps {
 }
 
 /**
- * The Claude connector: a stateless MCP server (one Lambda) behind an HTTP API at its own domain.
+ * The MCP connector (any MCP client): a stateless MCP server (one Lambda) behind an HTTP API at its own domain.
  * It acts as the signed-in person: the access token is checked in the Lambda, and the same handlers
  * as the app run with that person's role and memberships.
  */
@@ -30,6 +31,13 @@ export class TasklisterMcpStack extends Stack {
     const { backend, mcpDomain } = props;
     if (!backend.mcpClient || !backend.authBaseUrl) throw new Error('The backend stack has no connector sign-in: is SITE_DOMAIN set?');
     const t = backend.tables;
+
+    // Signs client ids, consent requests and sign-in state. Generated here, never in the code or the template.
+    // Replacing it (rotation) signs out nobody; it only makes every registered app register again.
+    const signingSecret = new secretsmanager.Secret(this, 'McpSigningSecret', {
+      description: 'Signs the MCP server\'s client ids, consent requests and sign-in state',
+      generateSecretString: { passwordLength: 64, excludePunctuation: true },
+    });
 
     const fn = new NodejsFunction(this, 'McpFn', {
       entry: path.join(__dirname, '../lambda/mcp/index.ts'),
@@ -47,9 +55,11 @@ export class TasklisterMcpStack extends Stack {
         MCP_CLIENT_ID: backend.mcpClient.userPoolClientId,
         COGNITO_BASE: backend.authBaseUrl,
         MCP_BASE: `https://${mcpDomain}`,
+        SIGNING_SECRET_ARN: signingSecret.secretArn,
       },
     });
     for (const table of [t.users, t.folders, t.lists, t.members, t.items]) table.grantReadWriteData(fn);
+    signingSecret.grantRead(fn);
     // To read the account behind a token (the access token has no e-mail address) and see if it is still enabled.
     fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:AdminGetUser'], resources: [backend.userPool.userPoolArn] }));
 

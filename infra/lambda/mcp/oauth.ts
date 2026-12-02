@@ -1,21 +1,30 @@
+import { notExpired, sign, verify } from './signing';
+
 /**
- * The OAuth pieces the MCP server answers itself. Sign-in is done by Cognito; the server only sits
- * in front of it so that Claude's requests (which carry an RFC 8707 `resource` parameter and an
- * automatic client registration) work with a Cognito public client.
+ * OAuth for any MCP client, in front of Cognito.
+ *
+ * Cognito can't register clients on the fly or accept return addresses it hasn't been told about, and
+ * MCP clients need both. So this server is the one return address Cognito knows (`/callback`) and
+ * passes people on to the client's own address:
+ *
+ *   register  -> the client_id is a signed token holding the client's return addresses (nothing stored)
+ *   authorize -> a consent page names the client and where it will send you back, then Cognito signs you in
+ *   callback  -> back from Cognito, on to the client's registered address with Cognito's code
+ *   token     -> forwarded to Cognito, which checks the client's own PKCE verifier
+ *
+ * The consent page matters: anyone can register a client, so without it a link made by someone
+ * else could sign you in and send the result to them.
  */
 
-/** Where Claude sends people back to after signing in. */
-export const ALLOWED_REDIRECTS = [
-  'https://claude.ai/api/mcp/auth_callback',
-  'https://claude.com/api/mcp/auth_callback',
-] as const;
-
-export const isAllowedRedirect = (uri: unknown): uri is string =>
-  typeof uri === 'string' && (ALLOWED_REDIRECTS as readonly string[]).includes(uri);
-
 export const SCOPES = ['openid', 'email'];
+const LIFETIME_SECONDS = 600;
+const MAX_URIS = 5;
+const MAX_URI_LENGTH = 300;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+// Schemes that run code or are not an app's return address.
+const BLOCKED_SCHEMES = new Set(['javascript', 'data', 'file', 'vbscript', 'blob', 'about', 'ftp', 'ws', 'wss', 'view-source', 'chrome', 'chrome-extension']);
 
-/** RFC 9728. `resource` must equal the address as entered in Claude, path included. */
+/** RFC 9728. `resource` must equal the address as entered in the client, path included. */
 export function protectedResourceMetadata(base: string) {
   return {
     resource: `${base}/mcp`,
@@ -25,7 +34,7 @@ export function protectedResourceMetadata(base: string) {
   };
 }
 
-/** RFC 8414. The endpoints are this server's own and forward to Cognito. */
+/** RFC 8414. The endpoints are this server's own. */
 export function authorizationServerMetadata(base: string) {
   return {
     issuer: base,
@@ -40,24 +49,90 @@ export function authorizationServerMetadata(base: string) {
   };
 }
 
+// ---------------------------------------------------------------- return addresses
+
+/** Control characters (and, if `spaces`, whitespace) are never part of an address or a name. */
+const hasControl = (s: string, spaces: boolean) => [...s].some((c) => c.charCodeAt(0) < (spaces ? 33 : 32) || c.charCodeAt(0) === 127);
+
 /**
- * Claude registers itself every time it connects. There is nothing to store: every client is
- * the same public client, as long as it only asks to come back to Claude.
+ * A return address we are willing to send a signed-in person to: https anywhere, http only on this
+ * computer (RFC 8252), or an app's own scheme (cursor://, vscode://); never one that runs code.
+ * No fragment and no credentials.
  */
-export function registerClient(
-  body: unknown,
-  clientId: string
-): { status: 201; body: Record<string, unknown> } | { status: 400; body: Record<string, unknown> } {
-  const uris = (body as { redirect_uris?: unknown } | null)?.redirect_uris;
-  if (!Array.isArray(uris) || uris.length === 0 || !uris.every(isAllowedRedirect)) {
-    return { status: 400, body: { error: 'invalid_redirect_uri', error_description: 'Only the Claude callback addresses are allowed.' } };
+export function checkRedirectUri(raw: unknown): URL | null {
+  if (typeof raw !== 'string' || raw.length > MAX_URI_LENGTH || hasControl(raw, true) || raw.includes('#')) return null;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
   }
-  const name = (body as { client_name?: unknown }).client_name;
+  if (u.username || u.password) return null;
+  const scheme = u.protocol.slice(0, -1);
+  if (scheme === 'https') return u.hostname ? u : null;
+  if (scheme === 'http') return LOOPBACK_HOSTS.has(u.hostname) ? u : null;
+  if (BLOCKED_SCHEMES.has(scheme) || !/^[a-z][a-z0-9+.-]*$/.test(scheme)) return null;
+  return u;
+}
+
+/**
+ * Whether `requested` is one of the registered addresses. An exact match always counts. A registered
+ * address on this computer without a port may come back on any port (RFC 8252), nothing else may differ.
+ */
+export function redirectMatches(registered: string[], requested: unknown): requested is string {
+  if (typeof requested !== 'string' || !checkRedirectUri(requested)) return false;
+  const want = checkRedirectUri(requested)!;
+  return registered.some((r) => {
+    if (r === requested) return true;
+    const have = checkRedirectUri(r);
+    return (
+      !!have &&
+      have.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(have.hostname) &&
+      have.port === '' &&
+      want.protocol === have.protocol &&
+      want.hostname === have.hostname &&
+      want.pathname === have.pathname &&
+      want.search === have.search
+    );
+  });
+}
+
+// ---------------------------------------------------------------- registration
+
+const cleanName = (v: unknown): string => {
+  const s = typeof v === 'string' ? [...v].filter((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127 && c !== '<' && c !== '>').join('').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  return s || 'MCP client';
+};
+
+export interface Client {
+  uris: string[];
+  name: string;
+}
+
+/** The client behind a client_id we issued, or null (forged, damaged or for something else). */
+export function parseClient(clientId: unknown, key: Buffer): Client | null {
+  const p = verify('client', key, clientId);
+  if (!p || p.v !== 1 || !Array.isArray(p.uris) || typeof p.name !== 'string') return null;
+  if (p.uris.length < 1 || p.uris.length > MAX_URIS || !p.uris.every((u) => typeof u === 'string' && checkRedirectUri(u))) return null;
+  return { uris: p.uris as string[], name: p.name };
+}
+
+/** RFC 7591. Nothing is stored: the client_id carries the return addresses, signed. */
+export function registerClient(body: unknown, key: Buffer, now = Date.now()) {
+  const b = (body && typeof body === 'object' ? body : {}) as { redirect_uris?: unknown; client_name?: unknown };
+  const uris = b.redirect_uris;
+  if (!Array.isArray(uris) || uris.length < 1 || uris.length > MAX_URIS || !uris.every((u) => checkRedirectUri(u))) {
+    return { status: 400 as const, body: { error: 'invalid_redirect_uri', error_description: 'Give 1 to 5 return addresses: https, http on this computer, or an app scheme.' } };
+  }
+  const name = cleanName(b.client_name);
+  const iat = Math.floor(now / 1000);
   return {
-    status: 201,
+    status: 201 as const,
     body: {
-      client_id: clientId,
-      client_name: typeof name === 'string' ? name.slice(0, 100) : 'Claude',
+      client_id: sign('client', key, { v: 1, uris, name, iat }),
+      client_id_issued_at: iat,
+      client_name: name,
       redirect_uris: uris,
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
@@ -66,43 +141,100 @@ export function registerClient(
   };
 }
 
-/** The Cognito sign-in address for an authorize request, or an error message. */
-export function authorizeLocation(
-  cognitoBase: string,
-  query: Record<string, string | undefined>,
-  clientId: string
-): { location: string } | { error: string } {
-  if (query.client_id !== clientId) return { error: 'unknown client' };
-  if (!isAllowedRedirect(query.redirect_uri)) return { error: 'redirect address not allowed' };
-  if (query.response_type !== 'code') return { error: 'response_type must be code' };
-  if (!query.code_challenge || query.code_challenge_method !== 'S256') return { error: 'PKCE with S256 is required' };
-  const out = new URLSearchParams();
-  for (const k of ['client_id', 'response_type', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'scope']) {
-    const v = query[k];
-    if (v !== undefined) out.set(k, v);
-  }
-  // `resource` and anything else Cognito doesn't know is dropped on purpose.
-  return { location: `${cognitoBase}/oauth2/authorize?${out.toString()}` };
+// ---------------------------------------------------------------- authorize
+
+const PKCE_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
+const expiry = (now: number) => Math.floor(now / 1000) + LIFETIME_SECONDS;
+
+export interface Consent {
+  clientName: string;
+  redirectUri: string;
+  /** Signed, expires in ten minutes: what the consent form sends back. */
+  request: string;
 }
 
+/** The first leg: check the client's request, and say what the consent page must show. */
+export function startAuthorize(query: Record<string, string | undefined>, key: Buffer, now = Date.now()): { consent: Consent } | { error: string } {
+  const client = parseClient(query.client_id, key);
+  if (!client) return { error: 'This sign-in link is not valid: the app is not registered.' };
+  if (!redirectMatches(client.uris, query.redirect_uri)) return { error: 'This sign-in link is not valid: the return address was not registered by the app.' };
+  if (query.response_type !== 'code') return { error: 'This sign-in link is not valid: unsupported response type.' };
+  if (!query.code_challenge || !PKCE_RE.test(query.code_challenge) || query.code_challenge_method !== 'S256') return { error: 'This sign-in link is not valid: PKCE with S256 is required.' };
+  if (query.state !== undefined && query.state.length > 500) return { error: 'This sign-in link is not valid: state too long.' };
+  const request = sign('request', key, { n: client.name, ru: query.redirect_uri, st: query.state ?? null, cc: query.code_challenge, exp: expiry(now) });
+  return { consent: { clientName: client.name, redirectUri: query.redirect_uri, request } };
+}
+
+/** Adds parameters to a return address (works for https, loopback and app schemes alike). */
+export function withParams(redirectUri: string, params: Record<string, string | null | undefined>): string {
+  const u = new URL(redirectUri);
+  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+export interface Cognito {
+  base: string; // the Cognito login address
+  clientId: string; // the one Cognito app client
+  callback: string; // this server's /callback, the only address Cognito knows
+}
+
+/**
+ * The consent form was answered. "Allow" goes on to Cognito's sign-in with this server as the return
+ * address and the client's own PKCE challenge, so Cognito will later check the client's verifier.
+ * "Deny" goes back to the client, as OAuth says.
+ */
+export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cognito, now = Date.now()): { location: string } | { error: string } {
+  const r = verify('request', key, form.get('request'));
+  if (!r || !notExpired(r, now) || typeof r.ru !== 'string' || typeof r.cc !== 'string' || !checkRedirectUri(r.ru)) {
+    return { error: 'This sign-in request has expired. Please start again from the app.' };
+  }
+  const st = typeof r.st === 'string' ? r.st : null;
+  if (form.get('decision') !== 'allow') return { location: withParams(r.ru, { error: 'access_denied', state: st }) };
+  const state = sign('state', key, { ru: r.ru, st, exp: expiry(now) });
+  const q = new URLSearchParams({
+    client_id: cognito.clientId,
+    response_type: 'code',
+    redirect_uri: cognito.callback,
+    scope: SCOPES.join(' '),
+    state,
+    code_challenge: r.cc,
+    code_challenge_method: 'S256',
+  });
+  return { location: `${cognito.base}/oauth2/authorize?${q.toString()}` };
+}
+
+/** Back from Cognito: on to the client's registered address, with Cognito's code (or its error). */
+export function finishSignIn(query: Record<string, string | undefined>, key: Buffer, now = Date.now()): { location: string } | { error: string } {
+  const s = verify('state', key, query.state);
+  if (!s || !notExpired(s, now) || typeof s.ru !== 'string' || !checkRedirectUri(s.ru)) {
+    return { error: 'This sign-in has expired. Please start again from the app.' };
+  }
+  const st = typeof s.st === 'string' ? s.st : null;
+  if (query.code && /^[\w.~-]{1,2000}$/.test(query.code)) return { location: withParams(s.ru, { code: query.code, state: st }) };
+  const err = query.error && /^[a-z_]{1,40}$/.test(query.error) ? query.error : 'access_denied';
+  return { location: withParams(s.ru, { error: err, state: st }) };
+}
+
+// ---------------------------------------------------------------- token
+
 /** The form to forward to Cognito's token endpoint, or an error message. */
-export function tokenForm(form: URLSearchParams, clientId: string): { form: URLSearchParams } | { error: string } {
-  if (form.get('client_id') !== clientId) return { error: 'unknown client' };
+export function tokenRequest(form: URLSearchParams, key: Buffer, cognito: Cognito): { form: URLSearchParams } | { error: string } {
+  const client = parseClient(form.get('client_id'), key);
+  if (!client) return { error: 'unknown client' };
+  const out = new URLSearchParams({ client_id: cognito.clientId });
   const grant = form.get('grant_type');
-  const out = new URLSearchParams();
-  out.set('client_id', clientId);
   if (grant === 'authorization_code') {
-    const redirect = form.get('redirect_uri');
     const code = form.get('code');
     const verifier = form.get('code_verifier');
-    if (!isAllowedRedirect(redirect) || !code || !verifier) return { error: 'invalid request' };
+    if (!code || code.length > 2000 || !verifier || !PKCE_RE.test(verifier) || !redirectMatches(client.uris, form.get('redirect_uri'))) return { error: 'invalid request' };
+    // Cognito issued the code for this server's /callback, so that is what it must see here.
     out.set('grant_type', grant);
     out.set('code', code);
-    out.set('redirect_uri', redirect);
+    out.set('redirect_uri', cognito.callback);
     out.set('code_verifier', verifier);
   } else if (grant === 'refresh_token') {
     const token = form.get('refresh_token');
-    if (!token) return { error: 'invalid request' };
+    if (!token || token.length > 4000) return { error: 'invalid request' };
     out.set('grant_type', grant);
     out.set('refresh_token', token);
   } else {
