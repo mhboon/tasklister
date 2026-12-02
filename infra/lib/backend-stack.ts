@@ -110,7 +110,8 @@ export class TasklisterBackendStack extends Stack {
     // Cognito's own login page (a prefix domain, named after a hash of the site domain so it is unique
     // without containing anything personal) and a separate public app client for MCP clients. Its one
     // return address is the MCP server's own /callback, which passes people on to the client they came
-    // from. The web app's client is untouched, and tokens of one are refused by the other.
+    // from. The web app's client is untouched. AppSync only accepts the web client's tokens (appIdClientRegex) and
+    // the MCP server only accepts the MCP client's, so a token of one is refused by the other.
     if (props?.mailDomain) {
       const prefix = `tasklister-${createHash('sha256').update(props.mailDomain).digest('hex').slice(0, 8)}`;
       this.authBaseUrl = userPool.addDomain('AuthDomain', { cognitoDomain: { domainPrefix: prefix } }).baseUrl();
@@ -127,6 +128,9 @@ export class TasklisterBackendStack extends Stack {
         refreshTokenValidity: Duration.days(30),
         preventUserExistenceErrors: true,
       });
+      // Left unset, Cognito allows SRP and custom sign-in with this client id. It signs in through the hosted
+      // login page only; the one flow it needs besides that is refreshing a token.
+      (this.mcpClient.node.defaultChild as cognito.CfnUserPoolClient).explicitAuthFlows = ['ALLOW_REFRESH_TOKEN_AUTH'];
     }
 
     // ---- AppSync ----
@@ -136,7 +140,8 @@ export class TasklisterBackendStack extends Stack {
       authorizationConfig: {
         defaultAuthorization: {
           authorizationType: appsync.AuthorizationType.USER_POOL,
-          userPoolConfig: { userPool },
+          // Only the web app's own sign-in. The pool also has the MCP client, whose tokens must never work here.
+          userPoolConfig: { userPool, appIdClientRegex: `^${userPoolClient.userPoolClientId}$` },
         },
       },
       logConfig: { fieldLogLevel: appsync.FieldLogLevel.ERROR },

@@ -50,7 +50,6 @@ export class TasklisterMcpStack extends Stack {
         LISTS_TABLE: t.lists.tableName,
         MEMBERS_TABLE: t.members.tableName,
         ITEMS_TABLE: t.items.tableName,
-        MAILBOXES_TABLE: t.mailboxes.tableName,
         USER_POOL_ID: backend.userPool.userPoolId,
         MCP_CLIENT_ID: backend.mcpClient.userPoolClientId,
         COGNITO_BASE: backend.authBaseUrl,

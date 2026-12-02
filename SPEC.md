@@ -194,7 +194,9 @@ A personal/family to-do app for browser (laptop and phone). Served at
   `https://mcp.<domain>/mcp` (the site's address with `mcp.` in front, ending in
   `/mcp`) and sign in with your normal account.
 - Before signing in you see which app is asking and where it will send you back
-  to (the app chooses its own name, which is not checked), and you can cancel.
+  to (the app chooses its own name, which is not checked), and you can cancel. A
+  sign-in link someone else made does not work in your browser: only the browser
+  that showed you this page can finish the sign-in.
 - The app acts **as you**: your role and your lists, nothing more. A guest sees
   shared lists only, and nobody sees a list they are not a member of. There are
   no separate keys or passwords.

@@ -1,8 +1,8 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { bearerToken, ctxFromToken } from './auth';
 import { consentPage, errorPage } from './consent';
-import { answerConsent, authorizationServerMetadata, finishSignIn, protectedResourceMetadata, registerClient, startAuthorize, tokenRequest } from './oauth';
-import { handleMessage, type Backend } from './protocol';
+import { answerConsent, authorizationServerMetadata, COOKIE_NAME, COOKIE_SECONDS, finishSignIn, protectedResourceMetadata, registerClient, startAuthorize, tokenRequest, withoutIdToken } from './oauth';
+import { handleBatch, MAX_BATCH, type Backend } from './protocol';
 import { runTool, TOOLS } from './tools';
 
 const MAX_BODY = 100_000;
@@ -18,20 +18,36 @@ function env(name: string): string {
   return v;
 }
 
-/** A page for people (the consent screen): nothing may frame it or run script on it. */
-const html = (statusCode: number, body: string, cognitoBase: string): APIGatewayProxyResultV2 => ({
+/**
+ * A page for people (the consent screen): nothing may frame it or run script on it. There is no
+ * `form-action`: every value on the page is escaped, and a restriction would only get in the way of
+ * the redirects after the form (Cognito, then the app's own address) in browsers that check them.
+ */
+const html = (statusCode: number, body: string, cookies?: string[]): APIGatewayProxyResultV2 => ({
   statusCode,
   headers: {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
-    'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self' ${cognitoBase}; base-uri 'none'`,
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
   },
+  ...(cookies ? { cookies } : {}),
   body,
 });
 
-const redirect = (location: string): APIGatewayProxyResultV2 => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+const redirect = (location: string, cookies?: string[]): APIGatewayProxyResultV2 => ({
+  statusCode: 302,
+  headers: { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+  ...(cookies ? { cookies } : {}),
+});
+
+// Lax: sent when Cognito sends the browser back to /callback (a plain navigation), not on a form posted from another site.
+const ATTRS = 'Secure; HttpOnly; Path=/; SameSite=Lax';
+const setBinding = (nonce: string) => `${COOKIE_NAME}=${nonce}; ${ATTRS}; Max-Age=${COOKIE_SECONDS}`;
+const clearBinding = `${COOKIE_NAME}=; ${ATTRS}; Max-Age=0`;
+const readBinding = (event: APIGatewayProxyEventV2): string | undefined =>
+  event.cookies?.map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE_NAME}=`))?.slice(COOKIE_NAME.length + 1) || undefined;
 
 /** All routes. `key` supplies the secret that signs client ids, consent requests and sign-in state. */
 export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Buffer>): Promise<APIGatewayProxyResultV2> {
@@ -63,15 +79,20 @@ export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Bu
   }
   if (method === 'GET' && path === '/authorize') {
     const r = startAuthorize(event.queryStringParameters ?? {}, await key());
-    return 'error' in r ? html(400, errorPage(r.error), cognito.base) : html(200, consentPage(r.consent.clientName, r.consent.redirectUri, r.consent.request), cognito.base);
+    return 'error' in r ? html(400, errorPage(r.error)) : html(200, consentPage(r.consent.clientName, r.consent.redirectUri, r.consent.request), [setBinding(r.consent.nonce)]);
   }
   if (method === 'POST' && path === '/authorize/consent') {
-    const r = answerConsent(new URLSearchParams(body), await key(), cognito);
-    return 'error' in r ? html(400, errorPage(r.error), cognito.base) : redirect(r.location);
+    // A form posted from another site says so in this header; the cookie below is the real defence.
+    const site = event.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin') return html(400, errorPage('This request did not come from the sign-in page.'));
+    const form = new URLSearchParams(body);
+    const r = answerConsent(form, await key(), cognito, readBinding(event));
+    if ('error' in r) return html(400, errorPage(r.error));
+    return redirect(r.location, form.get('decision') === 'allow' ? undefined : [clearBinding]);
   }
   if (method === 'GET' && path === '/callback') {
-    const r = finishSignIn(event.queryStringParameters ?? {}, await key());
-    return 'error' in r ? html(400, errorPage(r.error), cognito.base) : redirect(r.location);
+    const r = finishSignIn(event.queryStringParameters ?? {}, await key(), readBinding(event));
+    return 'error' in r ? html(400, errorPage(r.error)) : redirect(r.location, [clearBinding]);
   }
   if (method === 'POST' && path === '/token') {
     const r = tokenRequest(new URLSearchParams(body), await key(), cognito);
@@ -81,8 +102,8 @@ export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Bu
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: r.form,
     });
-    // Tokens pass straight through and are never logged.
-    return { statusCode: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' }, body: await res.text() };
+    // Tokens pass through (minus the ID token) and are never logged.
+    return { statusCode: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' }, body: withoutIdToken(res.status, await res.text()) };
   }
 
   // --- the MCP endpoint
@@ -101,7 +122,9 @@ export async function route(event: APIGatewayProxyEventV2, key: () => Promise<Bu
     }
     const backend: Backend = { tools: TOOLS, callTool: (name, args) => runTool(ctx, name, args) };
     const messages = Array.isArray(message) ? message : [message];
-    const replies = (await Promise.all(messages.map((m) => handleMessage(m, backend, 'tasklister')))).filter((r) => r !== null);
+    const batch = await handleBatch(messages, backend, 'tasklister');
+    if ('tooMany' in batch) return json(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: `At most ${MAX_BATCH} messages per request` } });
+    const { replies } = batch;
     if (replies.length === 0) return { statusCode: 202, body: '' }; // notifications only
     return json(200, Array.isArray(message) ? replies : replies[0]);
   }

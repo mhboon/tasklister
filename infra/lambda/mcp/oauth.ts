@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { notExpired, sign, verify } from './signing';
 
 /**
@@ -13,16 +14,39 @@ import { notExpired, sign, verify } from './signing';
  *   token     -> forwarded to Cognito, which checks the client's own PKCE verifier
  *
  * The consent page matters: anyone can register a client, so without it a link made by someone
- * else could sign you in and send the result to them.
+ * else could sign you in and send the result to them. It only helps if it is tied to the browser that
+ * saw it: a short-lived cookie holds a random nonce, its hash travels inside the signed consent request
+ * and the signed sign-in state, and both steps refuse a browser that doesn't hold the matching cookie.
+ * Without that, someone could do the consent step themselves and send the Cognito link to a victim.
  */
+
+export const COOKIE_NAME = '__Host-mcp_tx';
+export const COOKIE_SECONDS = 600;
+
+export const newNonce = (): string => randomBytes(32).toString('base64url');
+export const hashNonce = (nonce: string): string => createHash('sha256').update(nonce).digest('hex');
+
+/** True only if the cookie's nonce hashes to the value that was signed into the request or state. */
+export function bindingOk(cookieNonce: string | undefined, hash: unknown): boolean {
+  if (!cookieNonce || typeof hash !== 'string') return false;
+  const a = Buffer.from(hashNonce(cookieNonce));
+  const b = Buffer.from(hash);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export const SCOPES = ['openid', 'email'];
 const LIFETIME_SECONDS = 600;
 const MAX_URIS = 5;
 const MAX_URI_LENGTH = 300;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-// Schemes that run code or are not an app's return address.
-const BLOCKED_SCHEMES = new Set(['javascript', 'data', 'file', 'vbscript', 'blob', 'about', 'ftp', 'ws', 'wss', 'view-source', 'chrome', 'chrome-extension']);
+// App schemes. Some schemes only open a web address in a browser (microsoft-edge:https://...,
+// googlechromes://...), which would hand the code to a website while the consent page talks about an
+// "app". So an app scheme must be a known MCP client's, or reverse-DNS style (com.example.app, RFC 8252).
+const KNOWN_APP_SCHEMES = new Set(['cursor', 'vscode', 'vscode-insiders', 'vscodium', 'windsurf', 'claude', 'zed', 'kiro', 'trae', 'raycast']);
+const REVERSE_DNS = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$/;
+const TRAMPOLINE_PREFIXES = ['microsoft-edge', 'googlechrome', 'x-safari', 'opera', 'firefox', 'brave', 'vivaldi', 'intent', 'jar', 'search-ms', 'itms', 'ms-', 'x-web-search', 'javascript', 'data', 'file', 'vbscript', 'blob', 'about', 'ftp', 'ws', 'view-source', 'chrome'];
+const appSchemeOk = (scheme: string): boolean =>
+  !TRAMPOLINE_PREFIXES.some((p) => scheme === p || scheme.startsWith(p)) && (KNOWN_APP_SCHEMES.has(scheme) || REVERSE_DNS.test(scheme));
 
 /** RFC 9728. `resource` must equal the address as entered in the client, path included. */
 export function protectedResourceMetadata(base: string) {
@@ -56,8 +80,8 @@ const hasControl = (s: string, spaces: boolean) => [...s].some((c) => c.charCode
 
 /**
  * A return address we are willing to send a signed-in person to: https anywhere, http only on this
- * computer (RFC 8252), or an app's own scheme (cursor://, vscode://); never one that runs code.
- * No fragment and no credentials.
+ * computer (RFC 8252), or an app's own scheme (a known MCP client's, or reverse-DNS style); never one
+ * that runs code or opens a browser. No fragment and no credentials.
  */
 export function checkRedirectUri(raw: unknown): URL | null {
   if (typeof raw !== 'string' || raw.length > MAX_URI_LENGTH || hasControl(raw, true) || raw.includes('#')) return null;
@@ -71,8 +95,7 @@ export function checkRedirectUri(raw: unknown): URL | null {
   const scheme = u.protocol.slice(0, -1);
   if (scheme === 'https') return u.hostname ? u : null;
   if (scheme === 'http') return LOOPBACK_HOSTS.has(u.hostname) ? u : null;
-  if (BLOCKED_SCHEMES.has(scheme) || !/^[a-z][a-z0-9+.-]*$/.test(scheme)) return null;
-  return u;
+  return appSchemeOk(scheme) ? u : null;
 }
 
 /**
@@ -101,7 +124,8 @@ export function redirectMatches(registered: string[], requested: unknown): reque
 // ---------------------------------------------------------------- registration
 
 const cleanName = (v: unknown): string => {
-  const s = typeof v === 'string' ? [...v].filter((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127 && c !== '<' && c !== '>').join('').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  // No control or format characters (bidi overrides, zero-width): they can make a name read as another.
+  const s = typeof v === 'string' ? [...v.replace(/\p{Cf}/gu, '')].filter((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127 && c !== '<' && c !== '>').join('').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
   return s || 'MCP client';
 };
 
@@ -151,18 +175,20 @@ export interface Consent {
   redirectUri: string;
   /** Signed, expires in ten minutes: what the consent form sends back. */
   request: string;
+  /** Goes into the browser's cookie; only its hash is signed into `request`. */
+  nonce: string;
 }
 
 /** The first leg: check the client's request, and say what the consent page must show. */
-export function startAuthorize(query: Record<string, string | undefined>, key: Buffer, now = Date.now()): { consent: Consent } | { error: string } {
+export function startAuthorize(query: Record<string, string | undefined>, key: Buffer, now = Date.now(), nonce = newNonce()): { consent: Consent } | { error: string } {
   const client = parseClient(query.client_id, key);
   if (!client) return { error: 'This sign-in link is not valid: the app is not registered.' };
   if (!redirectMatches(client.uris, query.redirect_uri)) return { error: 'This sign-in link is not valid: the return address was not registered by the app.' };
   if (query.response_type !== 'code') return { error: 'This sign-in link is not valid: unsupported response type.' };
   if (!query.code_challenge || !PKCE_RE.test(query.code_challenge) || query.code_challenge_method !== 'S256') return { error: 'This sign-in link is not valid: PKCE with S256 is required.' };
   if (query.state !== undefined && query.state.length > 500) return { error: 'This sign-in link is not valid: state too long.' };
-  const request = sign('request', key, { n: client.name, ru: query.redirect_uri, st: query.state ?? null, cc: query.code_challenge, exp: expiry(now) });
-  return { consent: { clientName: client.name, redirectUri: query.redirect_uri, request } };
+  const request = sign('request', key, { n: client.name, ru: query.redirect_uri, st: query.state ?? null, cc: query.code_challenge, nh: hashNonce(nonce), exp: expiry(now) });
+  return { consent: { clientName: client.name, redirectUri: query.redirect_uri, request, nonce } };
 }
 
 /** Adds parameters to a return address (works for https, loopback and app schemes alike). */
@@ -181,16 +207,17 @@ export interface Cognito {
 /**
  * The consent form was answered. "Allow" goes on to Cognito's sign-in with this server as the return
  * address and the client's own PKCE challenge, so Cognito will later check the client's verifier.
- * "Deny" goes back to the client, as OAuth says.
+ * "Deny" goes back to the client, as OAuth says. Both need the cookie of the browser that saw the page.
  */
-export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cognito, now = Date.now()): { location: string } | { error: string } {
+export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cognito, cookieNonce: string | undefined, now = Date.now()): { location: string } | { error: string } {
   const r = verify('request', key, form.get('request'));
   if (!r || !notExpired(r, now) || typeof r.ru !== 'string' || typeof r.cc !== 'string' || !checkRedirectUri(r.ru)) {
     return { error: 'This sign-in request has expired. Please start again from the app.' };
   }
+  if (!bindingOk(cookieNonce, r.nh)) return { error: 'This sign-in request does not belong to this browser. Please start again from the app.' };
   const st = typeof r.st === 'string' ? r.st : null;
   if (form.get('decision') !== 'allow') return { location: withParams(r.ru, { error: 'access_denied', state: st }) };
-  const state = sign('state', key, { ru: r.ru, st, exp: expiry(now) });
+  const state = sign('state', key, { ru: r.ru, st, nh: r.nh, exp: expiry(now) });
   const q = new URLSearchParams({
     client_id: cognito.clientId,
     response_type: 'code',
@@ -204,11 +231,14 @@ export function answerConsent(form: URLSearchParams, key: Buffer, cognito: Cogni
 }
 
 /** Back from Cognito: on to the client's registered address, with Cognito's code (or its error). */
-export function finishSignIn(query: Record<string, string | undefined>, key: Buffer, now = Date.now()): { location: string } | { error: string } {
+export function finishSignIn(query: Record<string, string | undefined>, key: Buffer, cookieNonce: string | undefined, now = Date.now()): { location: string } | { error: string } {
   const s = verify('state', key, query.state);
   if (!s || !notExpired(s, now) || typeof s.ru !== 'string' || !checkRedirectUri(s.ru)) {
     return { error: 'This sign-in has expired. Please start again from the app.' };
   }
+  // Only the browser that saw the consent page may finish: otherwise a link made by someone else
+  // would deliver your sign-in to their app.
+  if (!bindingOk(cookieNonce, s.nh)) return { error: 'This sign-in does not belong to this browser. Please start again from the app.' };
   const st = typeof s.st === 'string' ? s.st : null;
   if (query.code && /^[\w.~-]{1,2000}$/.test(query.code)) return { location: withParams(s.ru, { code: query.code, state: st }) };
   const err = query.error && /^[a-z_]{1,40}$/.test(query.error) ? query.error : 'access_denied';
@@ -216,6 +246,21 @@ export function finishSignIn(query: Record<string, string | undefined>, key: Buf
 }
 
 // ---------------------------------------------------------------- token
+
+/**
+ * Cognito's token answer without the ID token. An MCP client only needs the access token; an ID token
+ * would be accepted by the app's own API as the person's full login. Error answers are left as they are.
+ */
+export function withoutIdToken(status: number, body: string): string {
+  if (status !== 200) return body;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    delete parsed.id_token;
+    return JSON.stringify(parsed);
+  } catch {
+    return JSON.stringify({ error: 'server_error' }); // never pass on something we can't check
+  }
+}
 
 /** The form to forward to Cognito's token endpoint, or an error message. */
 export function tokenRequest(form: URLSearchParams, key: Buffer, cognito: Cognito): { form: URLSearchParams } | { error: string } {

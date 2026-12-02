@@ -19,6 +19,20 @@ export interface Backend {
   callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
 }
 
+/** A batch is many tool calls in one request, past the per-request throttle. MCP no longer has batches. */
+export const MAX_BATCH = 10;
+
+/** The answers to a request that may hold several messages: one after another, and not too many. */
+export async function handleBatch(messages: unknown[], backend: Backend, serverName: string): Promise<{ replies: unknown[] } | { tooMany: true }> {
+  if (messages.length > MAX_BATCH) return { tooMany: true };
+  const replies: unknown[] = [];
+  for (const m of messages) {
+    const reply = await handleMessage(m, backend, serverName);
+    if (reply !== null) replies.push(reply);
+  }
+  return { replies };
+}
+
 interface Message {
   jsonrpc?: string;
   id?: string | number | null;

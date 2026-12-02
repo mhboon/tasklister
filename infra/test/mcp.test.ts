@@ -11,11 +11,15 @@ import {
   registerClient,
   startAuthorize,
   tokenRequest,
+  withoutIdToken,
   withParams,
+  bindingOk,
+  hashNonce,
+  newNonce,
 } from '../lambda/mcp/oauth';
 import { consentPage, describeTarget, escapeHtml } from '../lambda/mcp/consent';
 import { notExpired, sign, verify } from '../lambda/mcp/signing';
-import { handleMessage, type Backend } from '../lambda/mcp/protocol';
+import { handleBatch, handleMessage, MAX_BATCH, type Backend } from '../lambda/mcp/protocol';
 import { bearerToken, roleFromGroups } from '../lambda/mcp/auth';
 import { TOOLS } from '../lambda/mcp/tools';
 
@@ -58,10 +62,10 @@ test('signed tokens only verify for their own purpose and key, and expire', () =
 });
 
 test('return addresses: https, this computer, and app schemes; nothing that runs code', () => {
-  for (const ok of [CLAUDE, 'https://chatgpt.com/connector/oauth/abc', 'http://localhost:3118/callback', 'http://127.0.0.1/callback', 'http://[::1]:8080/cb', 'cursor://anysphere.cursor-retrieval/oauth/user-x/callback', 'vscode://vscode.github-authentication/did-authenticate']) {
+  for (const ok of [CLAUDE, 'https://chatgpt.com/connector/oauth/abc', 'http://localhost:3118/callback', 'http://127.0.0.1/callback', 'http://[::1]:8080/cb', 'cursor://anysphere.cursor-retrieval/oauth/user-x/callback', 'vscode://vscode.github-authentication/did-authenticate', 'com.example.app://oauth/callback', 'claude://oauth/cb']) {
     assert.ok(checkRedirectUri(ok), ok);
   }
-  for (const bad of ['http://evil.example/cb', 'javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd', 'ftp://x.example/', 'https://u:p@x.example/', 'https://x.example/cb#frag', 'https://x.example/cb\nHost: y', 'https://x.example/ cb', 'not a url', '', 5, null, 'https://x.example/' + 'a'.repeat(300), 'chrome-extension://abc/cb']) {
+  for (const bad of ['http://evil.example/cb', 'javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd', 'ftp://x.example/', 'https://u:p@x.example/', 'https://x.example/cb#frag', 'https://x.example/cb\nHost: y', 'https://x.example/ cb', 'not a url', '', 5, null, 'https://x.example/' + 'a'.repeat(300), 'chrome-extension://abc/cb', 'microsoft-edge:https://evil.example/cb', 'googlechromes://evil.example/cb', 'x-safari-https://evil.example/cb', 'opera-https://evil.example/cb', 'firefox://open-url?url=https://evil.example', 'intent://evil#Intent;scheme=https;end', 'ms-excel:ofe|u|https://evil.example/x', 'somerandomapp://cb']) {
     assert.equal(checkRedirectUri(bad), null, String(bad));
   }
 });
@@ -114,11 +118,12 @@ test('authorize asks for consent, and refuses anything off', () => {
   }
 });
 
-const consent = (id: string, over = {}) => (startAuthorize(goodQuery(id, over), KEY, NOW) as { consent: { request: string } }).consent.request;
+const NONCE = newNonce();
+const consent = (id: string, over = {}, nonce = NONCE) => (startAuthorize(goodQuery(id, over), KEY, NOW, nonce) as { consent: { request: string } }).consent.request;
 
 test('consent: allow goes to Cognito with our callback and the client\'s PKCE challenge, never the resource', () => {
   const request = consent(register([CLAUDE]));
-  const r = answerConsent(new URLSearchParams({ request, decision: 'allow' }), KEY, COGNITO, NOW + 1000) as { location: string };
+  const r = answerConsent(new URLSearchParams({ request, decision: 'allow' }), KEY, COGNITO, NONCE, NOW + 1000) as { location: string };
   const url = new URL(r.location);
   assert.equal(`${url.origin}${url.pathname}`, 'https://login.example/oauth2/authorize');
   assert.equal(url.searchParams.get('client_id'), 'cognito-client');
@@ -127,59 +132,81 @@ test('consent: allow goes to Cognito with our callback and the client\'s PKCE ch
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
   assert.equal(url.searchParams.get('resource'), null);
   assert.equal(url.searchParams.get('scope'), 'openid email');
-  // the state is ours, signed, and holds the client's address and state
+  // the state is ours, signed, and holds the client's address and state and the browser binding
   const state = verify('state', KEY, url.searchParams.get('state'));
   assert.equal(state?.ru, CLAUDE);
   assert.equal(state?.st, 'abc');
+  assert.equal(state?.nh, hashNonce(NONCE));
 });
 
 test('consent: deny goes back to the client with access_denied and its state', () => {
   const request = consent(register([CLAUDE]));
-  const r = answerConsent(new URLSearchParams({ request, decision: 'deny' }), KEY, COGNITO, NOW) as { location: string };
+  const r = answerConsent(new URLSearchParams({ request, decision: 'deny' }), KEY, COGNITO, NONCE, NOW) as { location: string };
   const url = new URL(r.location);
   assert.equal(`${url.origin}${url.pathname}`, CLAUDE);
   assert.equal(url.searchParams.get('error'), 'access_denied');
   assert.equal(url.searchParams.get('state'), 'abc');
   // anything but "allow" is a no
-  const other = answerConsent(new URLSearchParams({ request }), KEY, COGNITO, NOW) as { location: string };
+  const other = answerConsent(new URLSearchParams({ request }), KEY, COGNITO, NONCE, NOW) as { location: string };
   assert.equal(new URL(other.location).searchParams.get('error'), 'access_denied');
 });
 
 test('consent: forged, other-purpose and expired requests are refused', () => {
   const request = consent(register([CLAUDE]));
   const form = (r: string) => new URLSearchParams({ request: r, decision: 'allow' });
-  assert.ok('error' in answerConsent(form(request), KEY, COGNITO, NOW + 11 * 60_000), 'expired');
-  assert.ok('error' in answerConsent(form(request), OTHER_KEY, COGNITO, NOW), 'wrong key');
-  assert.ok('error' in answerConsent(form(sign('state', KEY, { ru: CLAUDE, cc: CHALLENGE, exp: NOW / 1000 + 60 })), KEY, COGNITO, NOW), 'another purpose');
-  assert.ok('error' in answerConsent(form(sign('request', KEY, { ru: 'javascript:alert(1)', cc: CHALLENGE, exp: NOW / 1000 + 60 })), KEY, COGNITO, NOW), 'unsafe address inside a valid signature');
-  assert.ok('error' in answerConsent(new URLSearchParams({ decision: 'allow' }), KEY, COGNITO, NOW), 'no request');
+  const nh = hashNonce(NONCE);
+  assert.ok('error' in answerConsent(form(request), KEY, COGNITO, NONCE, NOW + 11 * 60_000), 'expired');
+  assert.ok('error' in answerConsent(form(request), OTHER_KEY, COGNITO, NONCE, NOW), 'wrong key');
+  assert.ok('error' in answerConsent(form(sign('state', KEY, { ru: CLAUDE, cc: CHALLENGE, nh, exp: NOW / 1000 + 60 })), KEY, COGNITO, NONCE, NOW), 'another purpose');
+  assert.ok('error' in answerConsent(form(sign('request', KEY, { ru: 'javascript:alert(1)', cc: CHALLENGE, nh, exp: NOW / 1000 + 60 })), KEY, COGNITO, NONCE, NOW), 'unsafe address inside a valid signature');
+  assert.ok('error' in answerConsent(new URLSearchParams({ decision: 'allow' }), KEY, COGNITO, NONCE, NOW), 'no request');
 });
 
+test('consent is tied to the browser that saw the page: no cookie, or another one, is refused', () => {
+  const request = consent(register([CLAUDE]));
+  const form = new URLSearchParams({ request, decision: 'allow' });
+  assert.ok('location' in answerConsent(form, KEY, COGNITO, NONCE, NOW));
+  assert.ok('error' in answerConsent(form, KEY, COGNITO, undefined, NOW), 'no cookie: someone else\'s form posted from another site');
+  assert.ok('error' in answerConsent(form, KEY, COGNITO, '', NOW));
+  assert.ok('error' in answerConsent(form, KEY, COGNITO, newNonce(), NOW), 'another browser');
+  // a request made without a binding at all can't be used either
+  const unbound = sign('request', KEY, { n: 'x', ru: CLAUDE, st: null, cc: CHALLENGE, exp: NOW / 1000 + 60 });
+  assert.ok('error' in answerConsent(new URLSearchParams({ request: unbound, decision: 'allow' }), KEY, COGNITO, NONCE, NOW));
+  assert.equal(bindingOk(NONCE, hashNonce(NONCE)), true);
+  assert.equal(bindingOk(NONCE, undefined), false);
+  assert.equal(bindingOk(undefined, hashNonce(NONCE)), false);
+});
+
+const stateFor = (over: Record<string, unknown> = {}) => sign('state', KEY, { ru: CLAUDE, st: 'xyz', nh: hashNonce(NONCE), exp: NOW / 1000 + 60, ...over });
+
 test('the way back: Cognito\'s code goes to the client\'s address with the client\'s own state', () => {
-  const state = sign('state', KEY, { ru: 'http://127.0.0.1:5000/callback', st: 'xyz', exp: NOW / 1000 + 60 });
-  const ok = finishSignIn({ code: 'abc-123', state }, KEY, NOW) as { location: string };
+  const state = stateFor({ ru: 'http://127.0.0.1:5000/callback' });
+  const ok = finishSignIn({ code: 'abc-123', state }, KEY, NONCE, NOW) as { location: string };
   const url = new URL(ok.location);
   assert.equal(`${url.origin}${url.pathname}`, 'http://127.0.0.1:5000/callback');
   assert.equal(url.searchParams.get('code'), 'abc-123');
   assert.equal(url.searchParams.get('state'), 'xyz');
-  const denied = finishSignIn({ error: 'access_denied', error_description: '<script>', state }, KEY, NOW) as { location: string };
+  const denied = finishSignIn({ error: 'access_denied', error_description: '<script>', state }, KEY, NONCE, NOW) as { location: string };
   assert.equal(new URL(denied.location).searchParams.get('error'), 'access_denied');
   assert.equal(new URL(denied.location).searchParams.get('error_description'), null);
-  assert.equal(new URL((finishSignIn({ error: 'weird value!', state }, KEY, NOW) as { location: string }).location).searchParams.get('error'), 'access_denied');
-  const appScheme = finishSignIn({ code: 'c', state: sign('state', KEY, { ru: 'cursor://anysphere.cursor-retrieval/oauth/cb', st: null, exp: NOW / 1000 + 60 }) }, KEY, NOW) as { location: string };
+  assert.equal(new URL((finishSignIn({ error: 'weird value!', state }, KEY, NONCE, NOW) as { location: string }).location).searchParams.get('error'), 'access_denied');
+  const appScheme = finishSignIn({ code: 'c', state: stateFor({ ru: 'cursor://anysphere.cursor-retrieval/oauth/cb', st: null }) }, KEY, NONCE, NOW) as { location: string };
   assert.ok(appScheme.location.startsWith('cursor://anysphere.cursor-retrieval/oauth/cb?code=c'));
   assert.ok(!appScheme.location.includes('state='), 'no state when the client sent none');
 });
 
-test('the way back refuses a forged, expired or unsafe state', () => {
-  const good = { ru: CLAUDE, st: 's', exp: NOW / 1000 + 60 };
-  assert.ok('error' in finishSignIn({ code: 'c', state: sign('state', OTHER_KEY, good) }, KEY, NOW));
-  assert.ok('error' in finishSignIn({ code: 'c', state: sign('request', KEY, good) }, KEY, NOW));
-  assert.ok('error' in finishSignIn({ code: 'c', state: sign('state', KEY, good) }, KEY, NOW + 11 * 60_000));
-  assert.ok('error' in finishSignIn({ code: 'c', state: sign('state', KEY, { ...good, ru: 'javascript:alert(1)' }) }, KEY, NOW));
-  assert.ok('error' in finishSignIn({ code: 'c' }, KEY, NOW));
+test('the way back refuses a forged, expired, unsafe or someone else\'s state', () => {
+  assert.ok('error' in finishSignIn({ code: 'c', state: sign('state', OTHER_KEY, { ru: CLAUDE, st: 's', nh: hashNonce(NONCE), exp: NOW / 1000 + 60 }) }, KEY, NONCE, NOW));
+  assert.ok('error' in finishSignIn({ code: 'c', state: sign('request', KEY, { ru: CLAUDE, st: 's', nh: hashNonce(NONCE), exp: NOW / 1000 + 60 }) }, KEY, NONCE, NOW));
+  assert.ok('error' in finishSignIn({ code: 'c', state: stateFor() }, KEY, NONCE, NOW + 11 * 60_000));
+  assert.ok('error' in finishSignIn({ code: 'c', state: stateFor({ ru: 'javascript:alert(1)' }) }, KEY, NONCE, NOW));
+  assert.ok('error' in finishSignIn({ code: 'c' }, KEY, NONCE, NOW));
+  // the attack this blocks: a link made by someone else, opened in the victim's browser
+  assert.ok('error' in finishSignIn({ code: 'victims-code', state: stateFor() }, KEY, undefined, NOW), 'no cookie');
+  assert.ok('error' in finishSignIn({ code: 'victims-code', state: stateFor() }, KEY, newNonce(), NOW), 'another browser\'s cookie');
+  assert.ok('error' in finishSignIn({ code: 'victims-code', state: stateFor({ nh: undefined }) }, KEY, NONCE, NOW), 'a state without a binding');
   // a code with odd characters is not passed on
-  const odd = finishSignIn({ code: 'a&b=c', state: sign('state', KEY, good) }, KEY, NOW) as { location: string };
+  const odd = finishSignIn({ code: 'a&b=c', state: stateFor() }, KEY, NONCE, NOW) as { location: string };
   assert.equal(new URL(odd.location).searchParams.get('code'), null);
 });
 
@@ -197,14 +224,23 @@ test('token requests are rebuilt for Cognito: our callback, the verifier, our cl
   assert.ok('error' in tokenRequest(new URLSearchParams({ grant_type: 'refresh_token', client_id: id }), KEY, COGNITO));
 });
 
+test('the ID token is never passed on to an MCP client', () => {
+  const body = JSON.stringify({ access_token: 'a', id_token: 'SECRET.ID.TOKEN', refresh_token: 'r', expires_in: 3600, token_type: 'Bearer' });
+  const out = JSON.parse(withoutIdToken(200, body));
+  assert.deepEqual(Object.keys(out).sort(), ['access_token', 'expires_in', 'refresh_token', 'token_type']);
+  assert.ok(!withoutIdToken(200, body).includes('SECRET'));
+  assert.equal(withoutIdToken(400, '{"error":"invalid_grant"}'), '{"error":"invalid_grant"}');
+  assert.deepEqual(JSON.parse(withoutIdToken(200, 'not json at all id_token')), { error: 'server_error' });
+});
+
 test('a port-less loopback client may use any port in the whole flow', () => {
   const id = register(['http://127.0.0.1/callback']);
   const query = goodQuery(id, { redirect_uri: 'http://127.0.0.1:61234/callback' });
-  const c = startAuthorize(query, KEY, NOW) as { consent: { request: string } };
+  const c = startAuthorize(query, KEY, NOW, NONCE) as { consent: { request: string } };
   assert.ok('consent' in c);
-  const go = answerConsent(new URLSearchParams({ request: c.consent.request, decision: 'allow' }), KEY, COGNITO, NOW) as { location: string };
+  const go = answerConsent(new URLSearchParams({ request: c.consent.request, decision: 'allow' }), KEY, COGNITO, NONCE, NOW) as { location: string };
   const state = new URL(go.location).searchParams.get('state')!;
-  const back = finishSignIn({ code: 'k', state }, KEY, NOW) as { location: string };
+  const back = finishSignIn({ code: 'k', state }, KEY, NONCE, NOW) as { location: string };
   assert.ok(back.location.startsWith('http://127.0.0.1:61234/callback?code=k'));
   assert.ok('form' in tokenRequest(new URLSearchParams({ grant_type: 'authorization_code', client_id: id, code: 'k', redirect_uri: 'http://127.0.0.1:61234/callback', code_verifier: VERIFIER }), KEY, COGNITO));
 });
@@ -297,7 +333,10 @@ test('discovery answers over HTTP', async () => {
   assert.equal(JSON.parse((await call(ev('GET', '/.well-known/oauth-authorization-server'))).body!).issuer, BASE);
 });
 
-test('the whole sign-in over HTTP: register, consent page, consent, callback, token refusal', async () => {
+const COOKIE = '__Host-mcp_tx';
+const cookieOf = (r: { cookies?: string[] }) => r.cookies?.find((c) => c.startsWith(`${COOKIE}=`));
+
+test('the whole sign-in over HTTP, bound to the browser by a cookie', async () => {
   const reg = await call(ev('POST', '/register', { body: JSON.stringify({ redirect_uris: [CLAUDE], client_name: 'Test App' }) }));
   assert.equal(reg.statusCode, 201);
   const clientId = JSON.parse(reg.body!).client_id as string;
@@ -310,26 +349,74 @@ test('the whole sign-in over HTTP: register, consent page, consent, callback, to
   assert.equal(page.headers!['x-frame-options'], 'DENY');
   assert.match(page.headers!['content-security-policy'], /frame-ancestors 'none'/);
   assert.match(page.headers!['content-security-policy'], /default-src 'none'/);
+  assert.doesNotMatch(page.headers!['content-security-policy'], /form-action/, 'it would block the redirects after the form');
   assert.ok(page.body!.includes('Test App'));
   const request = /name="request" value="([^"]+)"/.exec(page.body!)![1];
+  const set = cookieOf(page as never)!;
+  assert.ok(set, 'the page sets the binding cookie');
+  for (const attr of ['Secure', 'HttpOnly', 'Path=/', 'SameSite=Lax', 'Max-Age=600']) assert.ok(set.includes(attr), attr);
+  const mine = set.split(';')[0]; // what this browser sends back
 
-  const bad = await call(ev('GET', '/authorize', { queryStringParameters: goodQuery(clientId, { redirect_uri: 'https://evil.example/cb' }) }));
-  assert.equal(bad.statusCode, 400);
+  assert.equal((await call(ev('GET', '/authorize', { queryStringParameters: goodQuery(clientId, { redirect_uri: 'https://evil.example/cb' }) }))).statusCode, 400);
 
-  const go = await call(ev('POST', '/authorize/consent', { body: new URLSearchParams({ request, decision: 'allow' }).toString() }));
+  const consentBody = new URLSearchParams({ request, decision: 'allow' }).toString();
+  // someone else's form posted from another site: no cookie
+  assert.equal((await call(ev('POST', '/authorize/consent', { body: consentBody }))).statusCode, 400, 'no cookie');
+  assert.equal((await call(ev('POST', '/authorize/consent', { body: consentBody, cookies: [`${COOKIE}=${'x'.repeat(43)}`] }))).statusCode, 400, 'another browser');
+  assert.equal((await call(ev('POST', '/authorize/consent', { body: consentBody, cookies: [mine], headers: { 'sec-fetch-site': 'cross-site' } }))).statusCode, 400, 'posted from another site');
+
+  const go = await call(ev('POST', '/authorize/consent', { body: consentBody, cookies: [mine], headers: { 'sec-fetch-site': 'same-origin' } }));
   assert.equal(go.statusCode, 302);
   const to = new URL(go.headers!.location);
   assert.equal(`${to.origin}${to.pathname}`, 'https://login.example/oauth2/authorize');
   assert.equal(to.searchParams.get('redirect_uri'), `${BASE}/callback`);
+  const state = to.searchParams.get('state')!;
 
-  const back = await call(ev('GET', '/callback', { queryStringParameters: { code: 'c1', state: to.searchParams.get('state')! } }));
+  // a victim who opens that Cognito link in a browser that never saw the page gets nothing
+  assert.equal((await call(ev('GET', '/callback', { queryStringParameters: { code: 'victims-code', state } }))).statusCode, 400);
+  assert.equal((await call(ev('GET', '/callback', { queryStringParameters: { code: 'victims-code', state }, cookies: [`${COOKIE}=${'y'.repeat(43)}`] }))).statusCode, 400);
+
+  const back = await call(ev('GET', '/callback', { queryStringParameters: { code: 'c1', state }, cookies: [mine] }));
   assert.equal(back.statusCode, 302);
   assert.ok(back.headers!.location.startsWith(`${CLAUDE}?code=c1`));
-  assert.equal((await call(ev('GET', '/callback', { queryStringParameters: { code: 'c1', state: 'forged' } }))).statusCode, 400);
+  assert.match(cookieOf(back as never)!, /Max-Age=0/, 'the cookie is cleared');
+  assert.equal((await call(ev('GET', '/callback', { queryStringParameters: { code: 'c1', state: 'forged' }, cookies: [mine] }))).statusCode, 400);
 
   assert.equal((await call(ev('POST', '/token', { body: 'grant_type=client_credentials&client_id=' + clientId }))).statusCode, 400);
   assert.equal((await call(ev('POST', '/token', { body: 'grant_type=authorization_code&client_id=forged&code=c&redirect_uri=x&code_verifier=y' }))).statusCode, 400);
   assert.equal((await call(ev('GET', '/authorize/consent'))).statusCode, 404, 'consent is POST only');
+});
+
+test('cancel needs the cookie too, and clears it', async () => {
+  const clientId = register([CLAUDE]);
+  const page = await call(ev('GET', '/authorize', { queryStringParameters: goodQuery(clientId) }));
+  const request = /name="request" value="([^"]+)"/.exec(page.body!)![1];
+  const mine = cookieOf(page as never)!.split(';')[0];
+  const body = new URLSearchParams({ request, decision: 'deny' }).toString();
+  assert.equal((await call(ev('POST', '/authorize/consent', { body }))).statusCode, 400);
+  const r = await call(ev('POST', '/authorize/consent', { body, cookies: [mine] }));
+  assert.equal(r.statusCode, 302);
+  assert.equal(new URL(r.headers!.location).searchParams.get('error'), 'access_denied');
+  assert.match(cookieOf(r as never)!, /Max-Age=0/);
+});
+
+test('a batch is capped and answered one message after another', async () => {
+  const order: string[] = [];
+  const slow: Backend = {
+    tools: [{ name: 't', description: 'x', inputSchema: { type: 'object' } }],
+    callTool: async (_n, a) => {
+      order.push(`start ${a.i}`);
+      await new Promise((r) => setTimeout(r, 5));
+      order.push(`end ${a.i}`);
+      return { content: [{ type: 'text', text: String(a.i) }] };
+    },
+  };
+  const msgs = (n: number) => Array.from({ length: n }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 't', arguments: { i } } }));
+  const ok = (await handleBatch(msgs(3), slow, 'x')) as { replies: unknown[] };
+  assert.equal(ok.replies.length, 3);
+  assert.deepEqual(order, ['start 0', 'end 0', 'start 1', 'end 1', 'start 2', 'end 2'], 'never two at once');
+  assert.deepEqual(await handleBatch(msgs(MAX_BATCH + 1), slow, 'x'), { tooMany: true });
+  assert.equal(((await handleBatch(msgs(MAX_BATCH), slow, 'x')) as { replies: unknown[] }).replies.length, MAX_BATCH);
 });
 
 test('the MCP endpoint wants a valid token and says where to sign in', async () => {
