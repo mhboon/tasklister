@@ -139,6 +139,17 @@ A personal/family to-do app for browser (laptop and phone). Served at
   Instagram, LinkedIn and Gmail links) give nothing, and the form stays as
   shared. The lookup only reaches public web addresses.
 
+## Chrome extension
+
+- `extension/` is a small Chrome extension (load unpacked, see its README). Its
+  toolbar button (or Alt+Shift+T) opens the share form for the current page in
+  a small window: title = page title followed by the url, notes = selected text,
+  the page's description, page title and the url again. The list is picked in
+  the form (default: last used, else Inbox). The form is the same one as for
+  sharing (`/share?raw=1`), where `raw=1` skips the link lookup and uses title
+  and notes as given. The app's address is entered once on the extension's
+  settings page, so no domain is committed.
+
 ## Items by email
 
 - Mail to `me@<domain>` (the site's domain) adds an item to the sender's Inbox.

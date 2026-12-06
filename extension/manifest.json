@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Add to Tasklister",
+  "version": "1.0.0",
+  "description": "Add the page you are on to a Tasklister list: title and link, with the page's details in the notes.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": { "default_title": "Add this page to Tasklister" },
+  "background": { "service_worker": "background.js" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "icons": { "128": "icon.png" },
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+T" }, "description": "Add this page to Tasklister" }
+  }
+}

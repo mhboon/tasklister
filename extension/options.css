@@ -1,0 +1,3 @@
+body { font: 15px system-ui, sans-serif; max-width: 28rem; margin: 3rem auto; }
+label { display: block; margin-bottom: 1rem; }
+input { display: block; width: 100%; padding: .5rem; margin-top: .25rem; box-sizing: border-box; }
