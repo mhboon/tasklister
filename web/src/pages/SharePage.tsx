@@ -15,24 +15,26 @@ export function SharePage() {
   const sharedTitle = params.get('title')?.trim() ?? '';
   const sharedText = params.get('text')?.trim() ?? '';
   const sharedUrl = params.get('url')?.trim() ?? '';
+  // `raw=1` (the Chrome extension): title and notes are used exactly as given, no link lookup.
+  const raw = params.get('raw') === '1';
   // Android often puts the link in `text` and leaves `url` empty (iOS Shortcuts
   // do too), so pull the URL out of `text` when `url` is missing.
   const url = sharedUrl || sharedText.match(/https?:\/\/[^\s<>"]+/i)?.[0] || '';
   const textWithoutUrl = url ? sharedText.replace(url, '').replace(/\s+/g, ' ').trim() : sharedText;
-  const initialTitle = sharedTitle || textWithoutUrl.split('\n')[0] || url;
+  const initialTitle = raw ? sharedTitle : sharedTitle || textWithoutUrl.split('\n')[0] || url;
   // Whatever isn't already the title (extra text, the link) goes into the notes.
-  const initialNotes = [textWithoutUrl !== initialTitle ? textWithoutUrl : '', url !== initialTitle ? url : '']
+  const initialNotes = raw ? sharedText : [textWithoutUrl !== initialTitle ? textWithoutUrl : '', url !== initialTitle ? url : '']
     .filter(Boolean)
     .join('\n');
 
   const [title, setTitle] = useState(initialTitle);
   const [notes, setNotes] = useState(initialNotes);
-  const [looking, setLooking] = useState(!!url);
+  const [looking, setLooking] = useState(!!url && !raw);
   // Anything the user typed is theirs: the lookup only fills what is still as shared.
   const edited = useRef({ title: false, notes: false });
 
   useEffect(() => {
-    if (!url) return;
+    if (!url || raw) return;
     let cancelled = false;
     api.linkPreview(url)
       .then((p) => {
@@ -50,7 +52,7 @@ export function SharePage() {
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, raw]);
   const [due, setDue] = useState('');
   const [crit, setCrit] = useState<Criticality | ''>('');
   const [picked, setPicked] = useState<string | null>(null);
