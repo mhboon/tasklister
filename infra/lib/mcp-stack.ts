@@ -50,6 +50,7 @@ export class TasklisterMcpStack extends Stack {
         LISTS_TABLE: t.lists.tableName,
         MEMBERS_TABLE: t.members.tableName,
         ITEMS_TABLE: t.items.tableName,
+        ATTACHMENTS_BUCKET: backend.attachmentsBucket.bucketName,
         USER_POOL_ID: backend.userPool.userPoolId,
         MCP_CLIENT_ID: backend.mcpClient.userPoolClientId,
         COGNITO_BASE: backend.authBaseUrl,
@@ -58,6 +59,7 @@ export class TasklisterMcpStack extends Stack {
       },
     });
     for (const table of [t.users, t.folders, t.lists, t.members, t.items]) table.grantReadWriteData(fn);
+    backend.attachmentsBucket.grantReadWrite(fn); // add files, and read them to hand over text and sign download links
     signingSecret.grantRead(fn);
     // To read the account behind a token (the access token has no e-mail address) and see if it is still enabled.
     fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:AdminGetUser'], resources: [backend.userPool.userPoolArn] }));

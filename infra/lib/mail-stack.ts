@@ -49,6 +49,7 @@ export class TasklisterMailStack extends Stack {
       USER_POOL_ID: backend.userPool.userPoolId,
       MAIL_DOMAIN: mailDomain,
       MAIL_BUCKET: bucket.bucketName,
+      ATTACHMENTS_BUCKET: backend.attachmentsBucket.bucketName,
     };
     const fn = (name: string, entry: string, timeout: number) =>
       new NodejsFunction(this, name, {
@@ -76,6 +77,7 @@ export class TasklisterMailStack extends Stack {
     t.mailboxes.grantReadWriteData(gateFn); // reads list addresses, counts mails per sender
     t.mailboxes.grantReadData(processFn);
     t.items.grantWriteData(processFn);
+    backend.attachmentsBucket.grantPut(processFn); // PDFs from a mail become attachments of its item
     bucket.grantRead(processFn);
     bucket.grantDelete(processFn);
 

@@ -60,11 +60,16 @@ export async function removeAttachment(ctx: Ctx, args: { listId: string; itemId:
   return getItemDto(args.listId, args.itemId);
 }
 
-/** A short-lived signed link that downloads the file. Any member may ask, guests included: they can already read the item. */
-export async function attachmentUrl(ctx: Ctx, args: { listId: string; itemId: string; attachmentId: string }) {
+/** One attachment of an item the caller can reach (any member, guests included: they can already read the item). */
+export async function findAttachment(ctx: Ctx, args: { listId: string; itemId: string; attachmentId: string }) {
   await requireMember(ctx, args.listId);
   const row = await requireItemRow(args.listId, args.itemId);
   const a = (row.attachments ?? []).find((x) => x.attachmentId === args.attachmentId);
   if (!a) throw new UserError('Attachment not found.');
-  return downloadUrl(args.itemId, a);
+  return a;
+}
+
+/** A short-lived signed link that downloads the file. */
+export async function attachmentUrl(ctx: Ctx, args: { listId: string; itemId: string; attachmentId: string }) {
+  return downloadUrl(args.itemId, await findAttachment(ctx, args));
 }

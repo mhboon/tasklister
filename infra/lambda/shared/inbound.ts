@@ -59,3 +59,20 @@ export function buildItemText(subject: string | undefined, body: string | undefi
 
 /** A link on its own, with nothing else to say about it: worth looking up. */
 export const needsLookup = (title: string, notes: string): boolean => !notes.trim() && isUrlOnly(title);
+
+/** What of a mail's attachments is kept: PDFs that are really PDFs, within the size limit, as many as an item can hold. */
+export function pickPdfAttachments<T extends { contentType?: string; content?: Buffer; filename?: string }>(
+  attachments: T[] | undefined,
+  max: number,
+  maxBytes: number
+): { name: string; data: Buffer }[] {
+  const out: { name: string; data: Buffer }[] = [];
+  for (const a of attachments ?? []) {
+    if (out.length >= max) break;
+    const data = a.content;
+    if (a.contentType?.toLowerCase() !== 'application/pdf' || !data?.length || data.length > maxBytes) continue;
+    if (data.subarray(0, 5).toString('latin1') !== '%PDF-') continue;
+    out.push({ name: a.filename || 'attachment.pdf', data });
+  }
+  return out;
+}
