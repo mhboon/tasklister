@@ -53,6 +53,7 @@ export function ItemRow({ item, selected, onOpen, onChange, showList, onError }:
             {item.criticality && <span className={`badge crit-${item.criticality}`}>{CRIT_LABEL[item.criticality]}</span>}
             {item.recurringId && <span className="badge" title="Recurring">↻</span>}
             {item.subitems.length > 0 && <span className="badge muted-badge">{doneSubs}/{item.subitems.length}</span>}
+            {item.attachments.length > 0 && <span className="badge muted-badge" title="Attachments">📎 {item.attachments.length}</span>}
             {showList && item.listName && <span className="badge list-badge">{item.listName}</span>}
           </span>
         </div>

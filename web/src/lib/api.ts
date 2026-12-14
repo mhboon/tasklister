@@ -13,10 +13,11 @@ export interface ListSummary {
 }
 export interface Member { userId: string; email: string; displayName: string; isOwner: boolean }
 export interface Subitem { subitemId: string; title: string; status: Status }
+export interface Attachment { attachmentId: string; name: string; contentType: string; size: number; createdAt: string }
 export interface Item {
   itemId: string; listId: string; listName: string | null; title: string; notes: string | null; status: Status;
   dueDate: string | null; criticality: Criticality | null; recurringId: string | null;
-  subitems: Subitem[]; createdAt: string; completedAt: string | null;
+  attachments: Attachment[]; subitems: Subitem[]; createdAt: string; completedAt: string | null;
 }
 export interface Recurring {
   recurringId: string; title: string; targetListId: string; targetListName: string | null;
@@ -36,6 +37,7 @@ const USER = 'userId email displayName role isAdmin enabled';
 const LIST = 'listId name ownerId ownerName isOwner isInbox folderId memberCount mailName openCount';
 const MEMBER = 'userId email displayName isOwner';
 const ITEM = `itemId listId listName title notes status dueDate criticality recurringId createdAt completedAt
+  attachments { attachmentId name contentType size createdAt }
   subitems { subitemId title status }`;
 const RECURRING = `recurringId title targetListId targetListName frequency interval weekday dayOfMonth
   startDate nextDue criticality active`;
@@ -199,6 +201,26 @@ export const api = {
       'deleteSubitem',
       `mutation($listId:ID!,$itemId:ID!,$subitemId:ID!){ deleteSubitem(listId:$listId,itemId:$itemId,subitemId:$subitemId){ ${ITEM} } }`,
       { listId, itemId, subitemId }
+    ),
+
+  addAttachment: (listId: string, itemId: string, name: string, contentType: string, data: string) =>
+    q<'addAttachment', Item>(
+      'addAttachment',
+      `mutation($listId:ID!,$itemId:ID!,$name:String!,$contentType:String,$data:String!){ addAttachment(listId:$listId,itemId:$itemId,name:$name,contentType:$contentType,data:$data){ ${ITEM} } }`,
+      { listId, itemId, name, contentType, data }
+    ),
+  removeAttachment: (listId: string, itemId: string, attachmentId: string) =>
+    q<'removeAttachment', Item>(
+      'removeAttachment',
+      `mutation($listId:ID!,$itemId:ID!,$attachmentId:ID!){ removeAttachment(listId:$listId,itemId:$itemId,attachmentId:$attachmentId){ ${ITEM} } }`,
+      { listId, itemId, attachmentId }
+    ),
+  /** A signed link that downloads the file; valid for a minute, so ask right before using it. */
+  attachmentUrl: (listId: string, itemId: string, attachmentId: string) =>
+    q<'attachmentUrl', string>(
+      'attachmentUrl',
+      `query($listId:ID!,$itemId:ID!,$attachmentId:ID!){ attachmentUrl(listId:$listId,itemId:$itemId,attachmentId:$attachmentId) }`,
+      { listId, itemId, attachmentId }
     ),
 
   linkPreview: (url: string) =>

@@ -14,7 +14,7 @@ EventBridge (daily 03:00 UTC) ──► RecurringFn (Lambda) ──► DynamoDB
 
 | Stack | Region | Contents |
 |---|---|---|
-| `TasklisterBackendStack` | eu-west-1 | tables, Cognito, AppSync, ApiFn, RecurringFn + schedule |
+| `TasklisterBackendStack` | eu-west-1 | tables, Cognito, AppSync, ApiFn, RecurringFn + schedule, the attachments bucket |
 | `TasklisterCertStack` | us-east-1 | ACM certificate for `<your-domain>` (CloudFront requires us-east-1), DNS-validated in the existing `<your-zone>` zone |
 | `TasklisterWebStack` | eu-west-1 | S3, CloudFront + security headers/CSP, Route 53 A/AAAA, deploy of `web/dist` |
 | `TasklisterMailStack` | eu-west-1 | items by email: S3 bucket (mail kept ≤1 day), SES receipt rule set (made the active one), `GateFn` + `ProcessFn`, MX record for the site domain |
@@ -42,7 +42,7 @@ three actions, in order:
 2. **S3**: the raw mail, expiring after a day.
 3. **`ProcessFn`** (asynchronous, no retries so an item is never added twice). Repeats the
    checks, parses the mail (subject → title, plain text → notes), looks the link up when the title is a link
-   and there are no notes (the code behind `linkPreview`), creates the item and deletes the object.
+   and there are no notes (the code behind `linkPreview`), creates the item, attaches its PDFs (see Attachments) and deletes the object.
 
 SES allows one active receipt rule set per region and account, so the stack activates its own
 (a custom resource, because CloudFormation can't) and deactivates it on delete.
@@ -55,12 +55,33 @@ SES allows one active receipt rule set per region and account, so the stack acti
 | `TasklisterFolders` | `ownerId` / `folderId` | personal folders |
 | `TasklisterLists` | `listId` | `ownerId`, `name`, `isInbox`. Inbox id = `inbox-<userId>` |
 | `TasklisterListMembers` | `userId` / `listId` | `role` OWNER\|MEMBER, **`folderId`** (this user's folder for the list). GSI `byList` for members of a list. This row is the access check for everything |
-| `TasklisterItems` | `listId` / `itemId` | an item, or a subitem as `itemId#subitemId` with `parentId`. One Query returns a list's items with their subitems |
+| `TasklisterItems` | `listId` / `itemId` | an item, or a subitem as `itemId#subitemId` with `parentId`. One Query returns a list's items with their subitems. An item row also holds its `attachments` (metadata of at most 10 files), so they move, delete and back up with it |
 | `TasklisterRecurring` | `ownerId` / `recurringId` | schedule, target list, `nextDue`, `active` |
 | `TasklisterMailboxes` | `name` | list address name → `listId` (the claim is a conditional write, so names are unique). Also `rate#<userId>#<hour>` counters, `alias#<email>` verified extra sender addresses and `claim#<code>` pending claims (expired by TTL `expiresAt`). GSI `byUser` lists a person's addresses and claims; list address rows have no `userId`, so the index is sparse |
 
 Ids are time-sortable (`base36 time + random`), so key order is creation order.
 All tables: pay-per-request, `RETAIN`, deletion protection, point-in-time recovery.
+
+## Attachments
+
+Files of at most 265 KB (`MAX_ATTACHMENT_BYTES`), at most 10 per item. Small on purpose: a file goes up as base64 inside
+one `addAttachment` mutation (about 360 KB, under AppSync's 1 MB request limit), so there is no presigned upload, no pending
+state and no abandoned-upload cleanup. The same code (`lambda/shared/attachments.ts`) serves the app, the MCP server and the mail processor.
+
+- **Bytes** in the `AttachmentsBucket` (`TasklisterBackendStack`): private, TLS only, SSE, **versioned**, `RETAIN`; replaced or deleted
+  versions expire after 30 days. Key `attachments/<itemId>/<attachmentId>`: no file name (nothing to sanitise or collide) and no list id
+  (moving an item moves nothing in S3). Item ids are unique, and every read goes through the item row, so the key alone grants nothing.
+- **Metadata** on the item row: `attachments: [{attachmentId, name, contentType, size, createdAt}]`. The object is written first, then the
+  row is extended with a condition (`size(attachments) < 10`); if that fails the object is removed again. Removal is conditional on the
+  entry at that index still being that file.
+- **Download**: `attachmentUrl` checks membership, then returns a presigned GET valid for 60 seconds (5 minutes for MCP) with
+  `Content-Disposition: attachment`, so an HTML or SVG upload is downloaded, never rendered on an S3 origin. The browser follows it as
+  a navigation, so the CSP needs no new origin.
+- **Who**: add and remove need `requireUser` (not guests); download needs only list membership.
+- **Mail**: `ProcessFn` keeps PDFs that are declared `application/pdf`, start with `%PDF-` and fit the limit (`pickPdfAttachments`).
+  A file that can't be stored is logged and never loses the item. SES's virus scan runs before any of this; uploads from the app are
+  not scanned (GuardDuty Malware Protection for S3 can be added if lists are shared with people who aren't trusted).
+- **Deleting** an item or list removes its objects after its rows (failures are logged; versioning keeps a copy for 30 days).
 
 ## MCP connector (any MCP client)
 
