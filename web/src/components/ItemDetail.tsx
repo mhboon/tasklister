@@ -7,6 +7,7 @@ import { useAuth } from '../lib/useAuth';
 import { useAppData } from '../lib/AppData';
 import { relativeLabel } from '../lib/dates';
 import { compareText } from '../lib/sort';
+import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, formatSize, readBase64 } from '../lib/files';
 
 /** e.g. "21 Nov 2026, 14:09", in the viewer's own time zone. */
 function formatCreated(iso: string): string {
@@ -36,6 +37,7 @@ export function ItemDetail({ item, onChange, onError, onClose }: Props) {
   const [notes, setNotes] = useState(item.notes ?? '');
   const [editingNotes, setEditingNotes] = useState(false);
   const dateRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   // Open subitems A–Z first, then the completed ones A–Z.
   const subitems = [...item.subitems].sort(
     (a, b) => Number(a.status === 'DONE') - Number(b.status === 'DONE') || compareText(a.title, b.title)
@@ -51,6 +53,21 @@ export function ItemDetail({ item, onChange, onError, onClose }: Props) {
       setBusy(false);
     }
   }
+
+  async function upload(files: FileList | null) {
+    if (!files?.length) return;
+    // One at a time: each answer is the item as it is then, with the file added.
+    for (const file of Array.from(files)) {
+      if (file.size > MAX_ATTACHMENT_BYTES) { onError(`“${file.name}” is too big: files can be at most ${Math.floor(MAX_ATTACHMENT_BYTES / 1024)} KB.`); continue; }
+      if (file.size === 0) { onError(`“${file.name}” is empty.`); continue; }
+      await run(async () => api.addAttachment(item.listId, item.itemId, file.name, file.type, await readBase64(file)), onChange);
+    }
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  /** The link is signed for a minute and forces a download, so the page stays where it is. */
+  const download = (attachmentId: string) =>
+    run(() => api.attachmentUrl(item.listId, item.itemId, attachmentId), (url) => window.location.assign(url));
 
   return (
     <aside className="detail-pane" aria-label="Item details">
@@ -246,6 +263,45 @@ export function ItemDetail({ item, onChange, onError, onClose }: Props) {
               </button>
             </div>
           )}
+        </div>
+
+        <div className="field">
+          <span>Attachments</span>
+          {item.attachments.length > 0 && (
+            <ul className="attachments">
+              {item.attachments.map((a) => (
+                <li key={a.attachmentId}>
+                  <button type="button" className="attachment-link" title={`Download ${a.name}`} disabled={busy} onClick={() => download(a.attachmentId)}>
+                    <Icon name="download" size={18} />
+                    <span className="attachment-name">{a.name}</span>
+                  </button>
+                  <span className="muted small">{formatSize(a.size)}</span>
+                  {canWork && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Remove attachment ${a.name}`}
+                      title="Remove attachment"
+                      disabled={busy}
+                      onClick={() => run(() => api.removeAttachment(item.listId, item.itemId, a.attachmentId), onChange)}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {canWork && item.attachments.length < MAX_ATTACHMENTS && (
+            <>
+              <input ref={fileRef} className="visually-hidden" type="file" multiple tabIndex={-1} aria-label="Choose files to attach" onChange={(e) => void upload(e.target.files)} />
+              <button type="button" className="due-btn" disabled={busy} onClick={() => fileRef.current?.click()}>
+                <Icon name="paperclip" size={18} />
+                <span>Attach a file (max {Math.floor(MAX_ATTACHMENT_BYTES / 1024)} KB)</span>
+              </button>
+            </>
+          )}
+          {item.attachments.length === 0 && !canWork && <span className="muted">No attachments</span>}
         </div>
 
         <p className="created muted small">Created {formatCreated(item.createdAt)}</p>

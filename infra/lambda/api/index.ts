@@ -5,6 +5,7 @@ import * as users from './handlers/users';
 import * as folders from './handlers/folders';
 import * as lists from './handlers/lists';
 import * as items from './handlers/items';
+import * as attachments from './handlers/attachments';
 import * as recurring from './handlers/recurring';
 import * as preview from './handlers/preview';
 import * as senders from './handlers/senders';
@@ -47,6 +48,10 @@ const handlers: Record<string, Handler> = {
   addSubitem: items.addSubitem,
   setSubitemStatus: items.setSubitemStatus,
   deleteSubitem: items.deleteSubitem,
+
+  addAttachment: attachments.addAttachment,
+  removeAttachment: attachments.removeAttachment,
+  attachmentUrl: attachments.attachmentUrl,
 
   linkPreview: preview.linkPreview,
   listSenderAddresses: senders.listSenderAddresses,

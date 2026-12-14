@@ -30,6 +30,8 @@ const PATHS = {
       <path d="M3 7l9 6 9-6" />
     </>
   ),
+  paperclip: <path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" />,
+  download: <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />,
   clock: (
     <>
       <circle cx="12" cy="12" r="9" />

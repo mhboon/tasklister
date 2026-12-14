@@ -24,6 +24,8 @@ export interface BackendStackProps extends StackProps {
 export class TasklisterBackendStack extends Stack {
   /** Shared with the mail stack, which reads and writes the same tables. */
   public readonly tables: Record<'users' | 'folders' | 'lists' | 'members' | 'items' | 'mailboxes', dynamodb.Table>;
+  /** Attachment files. Shared with the MCP and mail stacks, which also store and read them. */
+  public readonly attachmentsBucket: s3.Bucket;
   public readonly userPool: cognito.UserPool;
   /** Sign-in for the MCP connector (only when the site has a domain). */
   public readonly mcpClient?: cognito.UserPoolClient;
@@ -75,6 +77,18 @@ export class TasklisterBackendStack extends Stack {
     const cfnMailboxes = mailboxesTable.node.defaultChild as dynamodb.CfnTable;
     cfnMailboxes.timeToLiveSpecification = { attributeName: 'expiresAt', enabled: true };
     this.tables = { users: usersTable, folders: foldersTable, lists: listsTable, members: membersTable, items: itemsTable, mailboxes: mailboxesTable };
+
+    // ---- Attachments ----
+    // Files of at most 256 KB, kept under attachments/<itemId>/<attachmentId>; the item row holds the metadata.
+    // Never public: people get a signed link of a minute. Versioned, so a delete or overwrite can be undone for 30 days.
+    this.attachmentsBucket = new s3.Bucket(this, 'AttachmentsBucket', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      versioned: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+      lifecycleRules: [{ noncurrentVersionExpiration: Duration.days(30), expiredObjectDeleteMarker: true }],
+    });
 
     // ---- Cognito ----
     // Sign-in is by email + password, and only for accounts an admin has
@@ -156,6 +170,7 @@ export class TasklisterBackendStack extends Stack {
       ITEMS_TABLE: itemsTable.tableName,
       RECURRING_TABLE: recurringTable.tableName,
       MAILBOXES_TABLE: mailboxesTable.tableName,
+      ATTACHMENTS_BUCKET: this.attachmentsBucket.bucketName,
       TZ_NAME: TIME_ZONE,
     };
 
@@ -169,6 +184,7 @@ export class TasklisterBackendStack extends Stack {
     for (const t of [usersTable, foldersTable, listsTable, membersTable, itemsTable, recurringTable, mailboxesTable]) {
       t.grantReadWriteData(apiFn); // also grants the table's indexes
     }
+    this.attachmentsBucket.grantReadWrite(apiFn); // add, delete, and sign download links
     apiFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: [
@@ -192,7 +208,7 @@ export class TasklisterBackendStack extends Stack {
     const fields: Record<string, string[]> = {
       Query: [
         'me', 'listUsers', 'listFolders', 'listLists', 'listMembers', 'listItems',
-        'listAgenda', 'listPriority', 'listRecurring', 'linkPreview', 'mailDomain', 'listSenderAddresses',
+        'listAgenda', 'listPriority', 'listRecurring', 'linkPreview', 'mailDomain', 'listSenderAddresses', 'attachmentUrl',
       ],
       Mutation: [
         'createUser', 'resetUserPassword', 'setUserEnabled', 'setUserRole',
@@ -200,6 +216,7 @@ export class TasklisterBackendStack extends Stack {
         'createList', 'renameList', 'deleteList', 'moveList', 'setListMailName', 'addSenderAddress', 'removeSenderAddress', 'shareList', 'unshareList',
         'createItem', 'updateItem', 'setItemStatus', 'moveItem', 'deleteItem',
         'addSubitem', 'setSubitemStatus', 'deleteSubitem',
+        'addAttachment', 'removeAttachment',
         'createRecurring', 'updateRecurring', 'deleteRecurring',
       ],
     };

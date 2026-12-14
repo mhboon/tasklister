@@ -342,6 +342,7 @@ test('every tool is well formed, and none deletes anything', () => {
     assert.ok(!/delete|remove/i.test(t.name), t.name);
     assert.equal((t.annotations as { destructiveHint?: boolean }).destructiveHint ?? false, false, t.name);
   }
+  assert.ok(names.includes('add_attachment') && names.includes('get_attachment'));
 });
 
 // --- the HTTP side, with a pretend API Gateway event

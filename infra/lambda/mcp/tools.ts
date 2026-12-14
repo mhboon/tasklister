@@ -1,8 +1,10 @@
 import { UserError } from '../shared/db';
 import * as folders from '../api/handlers/folders';
+import * as attachments from '../api/handlers/attachments';
 import * as items from '../api/handlers/items';
 import * as lists from '../api/handlers/lists';
 import * as users from '../api/handlers/users';
+import { MAX_ATTACHMENT_BYTES, downloadUrl, readObject } from '../shared/attachments';
 import type { ItemDto } from '../shared/items';
 import type { Ctx } from '../shared/types';
 import type { ToolDef, ToolResult } from './protocol';
@@ -66,6 +68,28 @@ export const TOOLS: ToolDef[] = [
     annotations: { ...WRITE, idempotentHint: true },
   },
   {
+    name: 'add_attachment',
+    description: `Attaches a file to an item (at most ${Math.floor(MAX_ATTACHMENT_BYTES / 1024)} KB, 10 per item). Pass plain text as text, or any file as content_base64.`,
+    inputSchema: obj(
+      {
+        list_id: str('The list the item is in'),
+        item_id: str('Id from get_items'),
+        name: str('File name, e.g. notes.txt'),
+        content_type: str('e.g. text/plain or application/pdf; defaults to a plain download'),
+        text: str('The file\'s content, when it is text'),
+        content_base64: str('The file\'s content, base64 encoded'),
+      },
+      ['list_id', 'item_id', 'name']
+    ),
+    annotations: WRITE,
+  },
+  {
+    name: 'get_attachment',
+    description: 'A file attached to an item (ids are in get_items). Gives a download link valid for 5 minutes and, for text files, the text itself.',
+    inputSchema: obj({ list_id: str('The list the item is in'), item_id: str('Id from get_items'), attachment_id: str('Id from get_items') }, ['list_id', 'item_id', 'attachment_id']),
+    annotations: READ,
+  },
+  {
     name: 'create_list',
     description: 'Creates a list, optionally inside one of your folders.',
     inputSchema: obj({ name: str('List name'), folder_id: str('Id from list_folders') }, ['name']),
@@ -104,6 +128,7 @@ const item = (i: ItemDto) => ({
   due_date: i.dueDate ?? undefined,
   priority: i.criticality ?? undefined,
   created_at: i.createdAt,
+  attachments: i.attachments.length ? i.attachments.map((a) => ({ id: a.attachmentId, name: a.name, type: a.contentType, bytes: a.size })) : undefined,
   subitems: i.subitems.map((s) => ({ id: s.subitemId, title: s.title, done: s.status === 'DONE' })),
 });
 
@@ -153,6 +178,24 @@ async function run(ctx: Ctx, name: string, a: Record<string, unknown>): Promise<
       return item(await items.addSubitem(ctx, { listId: s(a, 'list_id'), itemId: s(a, 'item_id'), title: s(a, 'title') }));
     case 'set_subitem_done':
       return item(await items.setSubitemStatus(ctx, { listId: s(a, 'list_id'), itemId: s(a, 'item_id'), subitemId: s(a, 'subitem_id'), status: a.done === true ? 'DONE' : 'OPEN' }));
+    case 'add_attachment': {
+      const data = typeof a.text === 'string' ? Buffer.from(a.text, 'utf8').toString('base64') : s(a, 'content_base64');
+      const type = opt(a, 'content_type') ?? (typeof a.text === 'string' ? 'text/plain' : undefined);
+      return item(await attachments.addAttachment(ctx, { listId: s(a, 'list_id'), itemId: s(a, 'item_id'), name: s(a, 'name'), contentType: type, data }));
+    }
+    case 'get_attachment': {
+      const args = { listId: s(a, 'list_id'), itemId: s(a, 'item_id'), attachmentId: s(a, 'attachment_id') };
+      const att = await attachments.findAttachment(ctx, args);
+      const isText = att.contentType.startsWith('text/') || att.contentType === 'application/json';
+      return {
+        name: att.name,
+        type: att.contentType,
+        bytes: att.size,
+        download_url: await downloadUrl(args.itemId, att, 300),
+        expires_in_seconds: 300,
+        text: isText ? (await readObject(args.itemId, att)).toString('utf8') : undefined,
+      };
+    }
     case 'create_list':
       return list(await lists.createList(ctx, { name: s(a, 'name'), folderId: opt(a, 'folder_id') }));
     case 'rename_list':

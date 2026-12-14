@@ -17,6 +17,8 @@ export interface ListRow { listId: string; ownerId: string; name: string; isInbo
 /** Routes a list address to its list. `name` is the part before the @. */
 export interface MailboxRow { name: string; listId: string }
 export interface MemberRow { userId: string; listId: string; role: 'OWNER' | 'MEMBER'; folderId?: string }
+/** A file kept on an item. The bytes are in S3 under `attachments/<itemId>/<attachmentId>`. */
+export interface AttachmentRow { attachmentId: string; name: string; contentType: string; size: number; createdAt: string }
 export interface ItemRow {
   listId: string;
   /** Items: the item id. Subitems: `${itemId}#${subitemId}`. */
@@ -28,6 +30,8 @@ export interface ItemRow {
   dueDate?: string;
   criticality?: Criticality;
   recurringId?: string;
+  /** At most 10; absent when there are none. */
+  attachments?: AttachmentRow[];
   createdAt: string;
   completedAt?: string;
 }

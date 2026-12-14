@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeMailName } from '../lambda/shared/mailnames';
 import { composeSharedItem, isUrlOnly } from '../lambda/shared/share-format';
-import { buildItemText, cleanSubject, isAuthentic, localPartAt, needsLookup, parseAddress } from '../lambda/shared/inbound';
+import { pickPdfAttachments, buildItemText, cleanSubject, isAuthentic, localPartAt, needsLookup, parseAddress } from '../lambda/shared/inbound';
 
 test('list names: valid ones are lowercased, bad and reserved ones refused', () => {
   assert.equal(normalizeMailName(' Groceries '), 'groceries');
@@ -99,4 +99,23 @@ test('the user export carries role, status and enabled state, sorted by email', 
     ['bob@x.com', 'USER', false, 'FORCE_CHANGE_PASSWORD'],
     ['zed@x.com', 'GUEST', true, 'CONFIRMED'],
   ]);
+});
+
+test('of a mail\'s attachments only real PDFs within the limit are kept', () => {
+  const pdf = (n: number) => Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(n)]);
+  const kept = pickPdfAttachments(
+    [
+      { contentType: 'application/pdf', content: pdf(10), filename: 'a.pdf' },
+      { contentType: 'application/PDF', content: pdf(10) },
+      { contentType: 'application/pdf', content: pdf(2000), filename: 'big.pdf' },
+      { contentType: 'application/pdf', content: Buffer.from('<html>not a pdf'), filename: 'fake.pdf' },
+      { contentType: 'image/png', content: pdf(10), filename: 'x.png' },
+      { contentType: 'application/pdf', content: Buffer.alloc(0), filename: 'empty.pdf' },
+      { contentType: 'application/pdf', content: pdf(10), filename: 'third.pdf' },
+    ],
+    2,
+    1000
+  );
+  assert.deepEqual(kept.map((k) => k.name), ['a.pdf', 'attachment.pdf']);
+  assert.deepEqual(pickPdfAttachments(undefined, 10, 1000), []);
 });

@@ -1,7 +1,8 @@
 import { DeleteObjectCommand, GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { SESEvent } from 'aws-lambda';
 import { simpleParser } from 'mailparser';
-import { buildItemText, isAuthentic, needsLookup } from '../shared/inbound';
+import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, cleanFileName, storeAttachment } from '../shared/attachments';
+import { buildItemText, isAuthentic, needsLookup, pickPdfAttachments } from '../shared/inbound';
 import { putItem } from '../shared/items';
 import { resolveMail } from '../shared/mail-resolve';
 import { fetchPreview } from '../shared/preview-fetch';
@@ -34,7 +35,20 @@ export async function handler(event: SESEvent): Promise<void> {
       const composed = composeSharedItem(title, p);
       if (composed) ({ title, notes } = composed);
     }
-    for (const listId of target.listIds) await putItem({ listId, title, notes: notes || undefined });
+    const pdfs = pickPdfAttachments(parsed.attachments, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES);
+    for (const listId of target.listIds) {
+      const row = await putItem({ listId, title, notes: notes || undefined });
+      // A file that can't be stored must not lose the item itself.
+      for (const pdf of pdfs) {
+        try {
+          let name = pdf.name;
+          try { name = cleanFileName(name); } catch { name = 'attachment.pdf'; }
+          await storeAttachment(listId, row.itemId, { name, contentType: 'application/pdf', data: pdf.data });
+        } catch (e) {
+          console.error('mail attachment', e);
+        }
+      }
+    }
   } catch (e) {
     console.error('mail process', e);
   } finally {

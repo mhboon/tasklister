@@ -1,6 +1,7 @@
 import { PutCommand, UpdateCommand, TransactWriteCommand, DeleteCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb, tables, newId, nowIso, queryAll, batchGet, batchDelete, UserError } from '../../shared/db';
 import { requireUser, requireMember, requireOwner, getList, listItemRows, userNames, getMembership } from '../../shared/access';
+import { deleteObjects, keysOf } from '../../shared/attachments';
 import { compareText } from '../../shared/text';
 import { cleanMailName } from '../../shared/mailnames';
 import { cleanName, normEmail } from '../../shared/validate';
@@ -166,6 +167,7 @@ export async function deleteList(ctx: Ctx, args: { listId: string }) {
     }),
   ]);
   await batchDelete(tables.items, items.map((i) => ({ listId: i.listId, itemId: i.itemId })));
+  await deleteObjects(items.flatMap((i) => keysOf(i.itemId, i.attachments)));
   const mailName = (await getList(args.listId))?.mailName;
   if (mailName) await ddb.send(new DeleteCommand({ TableName: tables.mailboxes, Key: { name: mailName } }));
   // Other members first, owner's row and the list itself last, so a
