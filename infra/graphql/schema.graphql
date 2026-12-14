@@ -71,6 +71,15 @@ type Subitem {
   status: Status!
 }
 
+type Attachment {
+  attachmentId: ID!
+  name: String!
+  contentType: String!
+  "Bytes."
+  size: Int!
+  createdAt: String!
+}
+
 type Item {
   itemId: ID!
   listId: ID!
@@ -83,6 +92,7 @@ type Item {
   dueDate: String
   criticality: Criticality
   recurringId: ID
+  attachments: [Attachment!]!
   subitems: [Subitem!]!
   createdAt: String!
   completedAt: String
@@ -170,6 +180,8 @@ type Query {
   "The domain items can be emailed to (me@ and list addresses); null when email is not set up."
   mailDomain: String
   listSenderAddresses: [SenderAddress!]!
+  "A signed link that downloads the file, valid for a minute. Any member of the list may ask."
+  attachmentUrl(listId: ID!, itemId: ID!, attachmentId: ID!): String!
 }
 
 type Mutation {
@@ -212,6 +224,10 @@ type Mutation {
   addSubitem(listId: ID!, itemId: ID!, title: String!): Item!
   setSubitemStatus(listId: ID!, itemId: ID!, subitemId: ID!, status: Status!): Item!
   deleteSubitem(listId: ID!, itemId: ID!, subitemId: ID!): Item!
+  "Users and admins only. `data` is the file as base64, at most 265 KB; an item holds at most 10 files."
+  addAttachment(listId: ID!, itemId: ID!, name: String!, contentType: String, data: String!): Item!
+  "Users and admins only."
+  removeAttachment(listId: ID!, itemId: ID!, attachmentId: ID!): Item!
 
   # --- recurring items (personal to the caller)
   createRecurring(input: RecurringInput!): Recurring!

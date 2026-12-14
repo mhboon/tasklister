@@ -4,6 +4,7 @@ import { requireUser, requireMember, listItemRows, getList } from '../../shared/
 import { compareText } from '../../shared/text';
 import { assembleItems, getItemDto, getItemRow, putItem } from '../../shared/items';
 import { cleanName, cleanDate, cleanCriticality, cleanNotes } from '../../shared/validate';
+import { deleteObjects, keysOf } from '../../shared/attachments';
 import { accessibleLists } from './lists';
 import type { Ctx, Status, ItemRow } from '../../shared/types';
 
@@ -161,6 +162,7 @@ export async function deleteItem(ctx: Ctx, args: { listId: string; itemId: strin
   await requireItem(args.listId, args.itemId);
   const rows = (await listItemRows(args.listId)).filter((r) => r.itemId === args.itemId || r.parentId === args.itemId);
   await batchDelete(tables.items, rows.map((r) => ({ listId: r.listId, itemId: r.itemId })));
+  await deleteObjects(rows.flatMap((r) => keysOf(r.itemId, r.attachments)));
   return true;
 }
 

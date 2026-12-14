@@ -1,7 +1,7 @@
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb, tables, newId, nowIso } from './db';
 import { listItemRows } from './access';
-import type { Criticality, ItemRow } from './types';
+import type { AttachmentRow, Criticality, ItemRow } from './types';
 
 export interface ItemDto {
   itemId: string;
@@ -13,6 +13,7 @@ export interface ItemDto {
   dueDate: string | null;
   criticality: Criticality | null;
   recurringId: string | null;
+  attachments: AttachmentRow[];
   subitems: { subitemId: string; title: string; status: 'OPEN' | 'DONE' }[];
   createdAt: string;
   completedAt: string | null;
@@ -41,6 +42,7 @@ export function assembleItems(rows: ItemRow[], listName?: string): ItemDto[] {
       dueDate: r.dueDate ?? null,
       criticality: r.criticality ?? null,
       recurringId: r.recurringId ?? null,
+      attachments: r.attachments ?? [],
       createdAt: r.createdAt,
       completedAt: r.completedAt ?? null,
       subitems: (subs.get(r.itemId) ?? [])
