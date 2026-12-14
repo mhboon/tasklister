@@ -1,5 +1,5 @@
 /** Must match MAX_ATTACHMENT_BYTES in the backend (infra/lambda/shared/attachments.ts), which enforces it. */
-export const MAX_ATTACHMENT_BYTES = 265 * 1024;
+export const MAX_ATTACHMENT_BYTES = 256 * 1024;
 export const MAX_ATTACHMENTS = 10;
 
 /** "12 KB", "1.2 KB", "340 B". */

@@ -87,7 +87,7 @@ A personal/family to-do app for browser (laptop and phone). Served at
 
 ## Attachments
 
-- An item can carry up to **10 files**, each at most **265 KB** (any type). They are added in the opened
+- An item can carry up to **10 files**, each at most **256 KB** (any type). They are added in the opened
   item ("Attach a file") and listed with name and size; a paperclip with the number shows in the list.
 - **Users and admins** can add and remove files; **guests cannot**. Everyone who can open the item,
   guests on a shared list included, can download its files. Access follows the item's list, as for notes.
@@ -95,7 +95,7 @@ A personal/family to-do app for browser (laptop and phone). Served at
   shown in the browser, so an uploaded web page can't run.
 - Removing a file, deleting the item or deleting the list removes the files too (kept 30 days in the
   bucket's version history, then gone). Moving an item takes its files along. A recurrence doesn't copy files.
-- By email, **PDF** attachments of at most 265 KB are attached to the new item (see Items by email).
+- By email, **PDF** attachments of at most 256 KB are attached to the new item (see Items by email).
 - Over MCP files can be added and read, never removed (see MCP connector).
 
 ## Look and feel
@@ -179,7 +179,7 @@ A personal/family to-do app for browser (laptop and phone). Served at
   tell an unknown list from an unauthorised sender.
 - The subject (without `Fwd:`/`Re:`) is the title and the plain-text body the
   notes; with no subject, the first line of the body is the title. **PDF attachments**
-  of at most 265 KB (a real PDF, up to 10) are attached to the item; HTML and every other attachment are ignored. If the title is just a link and there are no notes, the
+  of at most 256 KB (a real PDF, up to 10) are attached to the item; HTML and every other attachment are ignored. If the title is just a link and there are no notes, the
   link is looked up and the item is formatted as for a shared link.
 - Senders whose mail provider doesn't publish a DMARC policy are not accepted.
   Gmail, Outlook and iCloud do.
@@ -227,6 +227,6 @@ A personal/family to-do app for browser (laptop and phone). Served at
 - It can list lists, folders and items (also the agenda and priorities), create,
   change, complete and reopen items, move them between lists, add subitems and
   complete them, create, rename and move lists, and create and rename folders.
-  It can add a file to an item (text or base64, 265 KB at most; not for guests) and read one (a download link
+  It can add a file to an item (text or base64, 256 KB at most; not for guests) and read one (a download link
   valid for 5 minutes, plus the text of text files). It **cannot delete** anything, files included.
 - Signing out everywhere, or disabling an account, ends an app's access too.

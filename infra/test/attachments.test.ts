@@ -38,12 +38,12 @@ test('downloads are always attachments, with a header-safe name', () => {
   assert.ok(!/[\r\n]/.test(h));
 });
 
-test('uploads are decoded strictly and capped at 265 KB', () => {
+test('uploads are decoded strictly and capped at 256 KB', () => {
   assert.equal(decodeBase64(Buffer.from('hello').toString('base64')).toString(), 'hello');
   assert.equal(decodeBase64('aGVs\nbG8=').toString(), 'hello', 'line breaks are tolerated');
   assert.equal(decodeBase64(Buffer.alloc(MAX_ATTACHMENT_BYTES, 1).toString('base64')).length, MAX_ATTACHMENT_BYTES);
-  assert.throws(() => decodeBase64(Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 1).toString('base64')), /at most 265 KB/);
-  assert.throws(() => decodeBase64('x'.repeat(MAX_ATTACHMENT_BYTES * 2)), /at most 265 KB/, 'refused before decoding');
+  assert.throws(() => decodeBase64(Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 1).toString('base64')), /at most 256 KB/);
+  assert.throws(() => decodeBase64('x'.repeat(MAX_ATTACHMENT_BYTES * 2)), /at most 256 KB/, 'refused before decoding');
   for (const bad of ['', '!!!!', 'abc$', 'a', undefined, 42]) assert.throws(() => decodeBase64(bad), UserError, String(bad));
 });
 

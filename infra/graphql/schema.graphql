@@ -224,7 +224,7 @@ type Mutation {
   addSubitem(listId: ID!, itemId: ID!, title: String!): Item!
   setSubitemStatus(listId: ID!, itemId: ID!, subitemId: ID!, status: Status!): Item!
   deleteSubitem(listId: ID!, itemId: ID!, subitemId: ID!): Item!
-  "Users and admins only. `data` is the file as base64, at most 265 KB; an item holds at most 10 files."
+  "Users and admins only. `data` is the file as base64, at most 256 KB; an item holds at most 10 files."
   addAttachment(listId: ID!, itemId: ID!, name: String!, contentType: String, data: String!): Item!
   "Users and admins only."
   removeAttachment(listId: ID!, itemId: ID!, attachmentId: ID!): Item!

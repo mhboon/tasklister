@@ -79,7 +79,7 @@ export class TasklisterBackendStack extends Stack {
     this.tables = { users: usersTable, folders: foldersTable, lists: listsTable, members: membersTable, items: itemsTable, mailboxes: mailboxesTable };
 
     // ---- Attachments ----
-    // Files of at most 265 KB, kept under attachments/<itemId>/<attachmentId>; the item row holds the metadata.
+    // Files of at most 256 KB, kept under attachments/<itemId>/<attachmentId>; the item row holds the metadata.
     // Never public: people get a signed link of a minute. Versioned, so a delete or overwrite can be undone for 30 days.
     this.attachmentsBucket = new s3.Bucket(this, 'AttachmentsBucket', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,

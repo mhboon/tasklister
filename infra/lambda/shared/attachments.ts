@@ -6,7 +6,7 @@ import { ddb, tables, newId, nowIso, UserError } from './db';
 import type { AttachmentRow } from './types';
 
 /** Small on purpose: a file travels inside one request, so there is no separate upload step. */
-export const MAX_ATTACHMENT_BYTES = 265 * 1024;
+export const MAX_ATTACHMENT_BYTES = 256 * 1024;
 export const MAX_ATTACHMENTS = 10;
 export const FILE_NAME_MAX = 100;
 /** How long a download link works. Links are bearer tokens, so they are short-lived. */

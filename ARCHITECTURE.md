@@ -64,7 +64,7 @@ All tables: pay-per-request, `RETAIN`, deletion protection, point-in-time recove
 
 ## Attachments
 
-Files of at most 265 KB (`MAX_ATTACHMENT_BYTES`), at most 10 per item. Small on purpose: a file goes up as base64 inside
+Files of at most 256 KB (`MAX_ATTACHMENT_BYTES`), at most 10 per item. Small on purpose: a file goes up as base64 inside
 one `addAttachment` mutation (about 360 KB, under AppSync's 1 MB request limit), so there is no presigned upload, no pending
 state and no abandoned-upload cleanup. The same code (`lambda/shared/attachments.ts`) serves the app, the MCP server and the mail processor.
 
