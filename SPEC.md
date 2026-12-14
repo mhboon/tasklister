@@ -178,8 +178,8 @@ A personal/family to-do app for browser (laptop and phone). Served at
 - **Everything else fails silently**: no bounce, no reply, so a sender can't
   tell an unknown list from an unauthorised sender.
 - The subject (without `Fwd:`/`Re:`) is the title and the plain-text body the
-  notes; with no subject, the first line of the body is the title. Attachments
-  and HTML are ignored. If the title is just a link and there are no notes, the
+  notes; with no subject, the first line of the body is the title. **PDF attachments**
+  of at most 265 KB (a real PDF, up to 10) are attached to the item; HTML and every other attachment are ignored. If the title is just a link and there are no notes, the
   link is looked up and the item is formatted as for a shared link.
 - Senders whose mail provider doesn't publish a DMARC policy are not accepted.
   Gmail, Outlook and iCloud do.
