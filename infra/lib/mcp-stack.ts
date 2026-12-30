@@ -41,7 +41,7 @@ export class TasklisterMcpStack extends Stack {
 
     const fn = new NodejsFunction(this, 'McpFn', {
       entry: path.join(__dirname, '../lambda/mcp/index.ts'),
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_26_X,
       timeout: Duration.seconds(25),
       memorySize: 512,
       environment: {
