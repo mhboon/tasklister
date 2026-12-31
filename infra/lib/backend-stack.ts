@@ -176,7 +176,7 @@ export class TasklisterBackendStack extends Stack {
 
     const apiFn = new NodejsFunction(this, 'ApiFn', {
       entry: path.join(__dirname, '../lambda/api/index.ts'),
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_26_X,
       timeout: Duration.seconds(15),
       memorySize: 512,
       environment: { ...env, USER_POOL_ID: userPool.userPoolId, ...(props?.mailDomain ? { MAIL_DOMAIN: props.mailDomain } : {}) },
@@ -229,7 +229,7 @@ export class TasklisterBackendStack extends Stack {
     // ---- Daily recurring-item scheduler ----
     const recurringFn = new NodejsFunction(this, 'RecurringFn', {
       entry: path.join(__dirname, '../lambda/recurring/index.ts'),
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_26_X,
       timeout: Duration.seconds(60),
       environment: env,
     });
@@ -276,7 +276,7 @@ export class TasklisterBackendStack extends Stack {
     });
     const exportFn = new NodejsFunction(this, 'UserExportFn', {
       entry: path.join(__dirname, '../lambda/export/users.ts'),
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_26_X,
       timeout: Duration.seconds(60),
       environment: { USER_POOL_ID: userPool.userPoolId, EXPORT_BUCKET: exportBucket.bucketName },
     });

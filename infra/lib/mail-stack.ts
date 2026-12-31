@@ -54,7 +54,7 @@ export class TasklisterMailStack extends Stack {
     const fn = (name: string, entry: string, timeout: number) =>
       new NodejsFunction(this, name, {
         entry: path.join(__dirname, entry),
-        runtime: lambda.Runtime.NODEJS_22_X,
+        runtime: lambda.Runtime.NODEJS_26_X,
         timeout: Duration.seconds(timeout),
         memorySize: 512,
         environment: env,
