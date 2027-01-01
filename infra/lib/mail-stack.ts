@@ -131,5 +131,29 @@ export class TasklisterMailStack extends Stack {
       recordName: mailDomain,
       values: [{ priority: 10, hostName: `inbound-smtp.${Aws.REGION}.amazonaws.com` }],
     });
+
+    // Nothing sends mail from this zone, so tell receivers to reject any that claims to come
+    // from it. Before sending from it, allow the sender here first. SPF does not cover
+    // subdomains, so the mail domain needs its own record; DMARC does (sp).
+    for (const [i, domain] of [...new Set([props.zoneName, mailDomain])].entries()) {
+      new route53.TxtRecord(this, `Spf${i}`, { zone, recordName: domain, values: ['v=spf1 -all'] });
+    }
+    new route53.TxtRecord(this, 'Dmarc', {
+      zone,
+      recordName: `_dmarc.${props.zoneName}`,
+      values: ['v=DMARC1; p=reject; sp=reject'],
+    });
+
+    // Only Amazon may issue certificates in this zone, subdomains included. These are the names
+    // ACM documents; a certificate from another authority needs that authority added here.
+    new route53.CaaRecord(this, 'Caa', {
+      zone,
+      recordName: props.zoneName,
+      values: ['amazon.com', 'amazontrust.com', 'awstrust.com', 'amazonaws.com'].map((value) => ({
+        flag: 0,
+        tag: route53.CaaTag.ISSUE,
+        value,
+      })),
+    });
   }
 }
