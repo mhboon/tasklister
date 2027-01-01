@@ -193,5 +193,10 @@ and AppSync/Cognito in the deploy region, so no inline styles.
 ## CI/CD
 
 `ci.yml` (lint, typecheck, tests, web build) on PRs; `deploy.yml` on `main`:
-backend → build web with its outputs → cert + web stacks → smoke check.
-Auth is GitHub OIDC, no stored keys.
+and daily, in separate jobs: **build** (install, checks, web, `cdk synth`; no
+AWS access) → **deploy** (backend, cert + web, mail, MCP) → **smoke**. Only the
+deploy job can assume the AWS role (GitHub OIDC, no stored keys), and it runs
+just the CDK CLI on the build's output. The web app is built with the backend's
+outputs from GitHub Actions variables (`VITE_*`); the deploy job stops before
+the web stack if they are out of date. The daily run stops at changes that add
+permissions; see `README.md`.
