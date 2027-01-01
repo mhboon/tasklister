@@ -1,83 +1,73 @@
-import {
-  CognitoUser,
-  CognitoUserPool,
-  CognitoUserSession,
-  AuthenticationDetails,
-} from 'amazon-cognito-identity-js';
+import { CognitoAuth, UserAlreadyAuthenticatedException, type JWT } from 'amazon-cognito-identity-js';
 import { config } from './config';
 
-const userPool = new CognitoUserPool({
-  UserPoolId: config.userPoolId,
-  ClientId: config.userPoolClientId,
+const auth = new CognitoAuth({
+  userPoolId: config.userPoolId,
+  clientId: config.userPoolClientId,
 });
 
+export interface Session {
+  idToken: JWT;
+}
+
 export type LoginResult =
-  | { type: 'success'; session: CognitoUserSession }
+  | { type: 'success'; session: Session }
   // An admin-issued temporary password: Cognito only lets it be used to
   // choose a real one, which also signs the user in.
-  | { type: 'newPasswordRequired'; completeNewPassword: (newPassword: string) => Promise<CognitoUserSession> };
+  | { type: 'newPasswordRequired'; completeNewPassword: (newPassword: string) => Promise<Session> };
 
 /** Email + password (USER_SRP_AUTH), the only sign-in flow. */
-export function login(email: string, password: string): Promise<LoginResult> {
+export async function login(email: string, password: string): Promise<LoginResult> {
   const username = email.trim().toLowerCase();
-  return new Promise((resolve, reject) => {
-    const cognitoUser = new CognitoUser({ Username: username, Pool: userPool });
-    cognitoUser.authenticateUser(new AuthenticationDetails({ Username: username, Password: password }), {
-      onSuccess: (session) => resolve({ type: 'success', session }),
-      onFailure: reject,
-      newPasswordRequired: (attributes) => {
-        // Read-only attributes can't be echoed back to the challenge.
-        delete attributes.email_verified;
-        delete attributes.email;
-        resolve({
-          type: 'newPasswordRequired',
-          completeNewPassword: (newPassword) =>
-            new Promise((res, rej) => {
-              cognitoUser.completeNewPasswordChallenge(newPassword, attributes, { onSuccess: res, onFailure: rej });
-            }),
-        });
-      },
-    });
-  });
+  let result;
+  try {
+    result = await auth.signIn({ username, password });
+  } catch (err) {
+    // A session is still stored, e.g. it couldn't be refreshed while offline.
+    if (!(err instanceof UserAlreadyAuthenticatedException)) throw err;
+    await auth.signOut();
+    result = await auth.signIn({ username, password });
+  }
+  if (result.isSignedIn) return { type: 'success', session: await requireSession() };
+  if (result.nextStep.signInStep !== 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED') {
+    throw new Error('This account cannot sign in here. Ask an admin for a temporary password.');
+  }
+  return {
+    type: 'newPasswordRequired',
+    completeNewPassword: async (newPassword) => {
+      const confirmed = await auth.confirmSignIn({ challengeResponse: newPassword });
+      if (!confirmed.isSignedIn) throw new Error('Could not finish signing in.');
+      return requireSession();
+    },
+  };
 }
 
+/** Changes the signed-in user's own password; Cognito checks the old one. */
 export function changePassword(oldPassword: string, newPassword: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cognitoUser = userPool.getCurrentUser();
-    if (!cognitoUser) return reject(new Error('Not signed in.'));
-    cognitoUser.getSession((err: Error | null) => {
-      if (err) return reject(err);
-      cognitoUser.changePassword(oldPassword, newPassword, (e) => (e ? reject(e) : resolve()));
-    });
-  });
+  return auth.updatePassword({ oldPassword, newPassword });
 }
 
+/** Clears the stored session and revokes its refresh token. */
 export function logout(): void {
-  userPool.getCurrentUser()?.signOut();
+  void auth.signOut();
 }
 
-export function getCurrentSession(): Promise<CognitoUserSession | null> {
-  return new Promise((resolve, reject) => {
-    const cognitoUser = userPool.getCurrentUser();
-    if (!cognitoUser) return resolve(null);
-    cognitoUser.getSession((err: Error | null, session: CognitoUserSession | null) =>
-      err ? reject(err) : resolve(session)
-    );
-  });
+/** The stored session, refreshed if it is about to expire. Null when signed out. */
+export async function getCurrentSession(): Promise<Session | null> {
+  const { tokens } = await auth.fetchAuthSession();
+  return tokens?.idToken ? { idToken: tokens.idToken } : null;
 }
 
 /** Exchanges the refresh token now, even if the cached tokens look valid. */
-export function forceRefreshSession(): Promise<CognitoUserSession | null> {
-  return new Promise((resolve, reject) => {
-    const cognitoUser = userPool.getCurrentUser();
-    if (!cognitoUser) return resolve(null);
-    cognitoUser.getSession((err: Error | null, session: CognitoUserSession | null) => {
-      if (err || !session) return reject(err ?? new Error('Not signed in.'));
-      cognitoUser.refreshSession(session.getRefreshToken(), (e: Error | null, s: CognitoUserSession | null) =>
-        e ? reject(e) : resolve(s)
-      );
-    });
-  });
+export async function forceRefreshSession(): Promise<Session | null> {
+  const { tokens } = await auth.fetchAuthSession({ forceRefresh: true });
+  return tokens?.idToken ? { idToken: tokens.idToken } : null;
+}
+
+async function requireSession(): Promise<Session> {
+  const session = await getCurrentSession();
+  if (!session) throw new Error('Sign-in failed.');
+  return session;
 }
 
 export interface AuthenticatedUser {
@@ -89,13 +79,13 @@ export interface AuthenticatedUser {
   canWork: boolean;
 }
 
-export function toAuthenticatedUser(session: CognitoUserSession): AuthenticatedUser {
-  const token = session.getIdToken();
+export function toAuthenticatedUser(session: Session): AuthenticatedUser {
+  const token = session.idToken;
   const groups = (token.payload['cognito:groups'] as string[] | undefined) ?? [];
   const role = groups.includes('Admins') ? 'ADMIN' : groups.includes('Users') ? 'USER' : 'GUEST';
   return {
     email: token.payload['email'] as string,
-    idToken: token.getJwtToken(),
+    idToken: token.toString(),
     role,
     isAdmin: role === 'ADMIN',
     canWork: role !== 'GUEST',

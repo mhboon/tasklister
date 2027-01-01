@@ -12,7 +12,7 @@ export class GraphQLError extends Error {
 async function currentIdToken(): Promise<string> {
   const session = await getCurrentSession();
   if (!session) throw new GraphQLError('You are signed out.', []);
-  return session.getIdToken().getJwtToken();
+  return session.idToken.toString();
 }
 
 function send(idToken: string, query: string, variables?: Record<string, unknown>) {
@@ -29,7 +29,7 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
   // nothing ran).
   if (response.status === 401) {
     const refreshed = await forceRefreshSession().catch(() => null);
-    if (refreshed) response = await send(refreshed.getIdToken().getJwtToken(), query, variables);
+    if (refreshed) response = await send(refreshed.idToken.toString(), query, variables);
   }
   const body = await response.json();
   if (body.errors?.length) throw new GraphQLError(body.errors[0].message ?? 'Request failed', body.errors);

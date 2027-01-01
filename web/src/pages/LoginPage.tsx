@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { login, toAuthenticatedUser } from '../lib/auth';
+import { login, toAuthenticatedUser, type Session } from '../lib/auth';
 import { useAuth } from '../lib/useAuth';
 
-type Step = { kind: 'credentials' } | { kind: 'new-password'; complete: (pw: string) => Promise<import('amazon-cognito-identity-js').CognitoUserSession> };
+type Step = { kind: 'credentials' } | { kind: 'new-password'; complete: (pw: string) => Promise<Session> };
 
 export function LoginPage() {
   const { user, setUser } = useAuth();
