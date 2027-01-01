@@ -116,6 +116,8 @@ export class TasklisterBackendStack extends Stack {
     this.userPool = userPool;
     const userPoolClient = userPool.addClient('WebClient', {
       authFlows: { userSrp: true },
+      // The web app signs in with SRP only; CDK otherwise turns on OAuth flows with a placeholder callback.
+      disableOAuth: true,
       preventUserExistenceErrors: true,
       refreshTokenValidity: Duration.days(30),
     });
