@@ -74,8 +74,8 @@ export class TasklisterMailStack extends Stack {
         })
       );
     }
-    t.mailboxes.grantReadWriteData(gateFn); // reads list addresses, counts mails per sender
-    t.mailboxes.grantReadData(processFn);
+    t.mailboxes.grantReadWriteData(gateFn); // reads list addresses, counts mails per sender, verifies sender addresses
+    t.mailboxes.grantReadWriteData(processFn); // verifies a sender address when the gate can't see all headers
     t.items.grantWriteData(processFn);
     backend.attachmentsBucket.grantPut(processFn); // PDFs from a mail become attachments of its item
     bucket.grantRead(processFn);

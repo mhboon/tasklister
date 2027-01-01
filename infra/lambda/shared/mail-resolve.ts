@@ -1,9 +1,8 @@
 import { CognitoIdentityProviderClient, AdminGetUserCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import type { SESMessage } from 'aws-lambda';
 import { ddb, tables } from './db';
 import { getMembership, inboxId } from './access';
-import { localPartAt, parseAddress } from './inbound';
+import { localPartAt } from './inbound';
 import { normalizeMailName } from './mailnames';
 import { findAlias, userByEmail, userById } from './senders';
 import type { MailboxRow, UserRow } from './types';
@@ -36,20 +35,17 @@ export interface Resolved {
 }
 
 /**
- * Who sent this and where it should go. Null means "drop it" for every
+ * Who sent this (`from`: the address from `eventSender`) and where it should go. Null means "drop it" for every
  * possible reason: unknown or disabled sender, nothing addressed to us that
  * the sender may use. The caller never says why.
  */
-export async function resolveMail(message: SESMessage, domain: string): Promise<Resolved | null> {
-  // DMARC is evaluated for the visible From address, so that is the identity we trust.
-  const from = parseAddress(message.mail.commonHeaders?.from?.[0]);
-  if (!from) return null;
+export async function resolveMail(from: string, recipients: string[], domain: string): Promise<Resolved | null> {
   const sender = await senderFor(from);
   // The account's own (Cognito) address decides whether it is enabled, whatever address the mail came from.
   if (!sender || !(await isEnabled(sender.email))) return null;
 
   const listIds = new Set<string>();
-  for (const recipient of message.receipt.recipients) {
+  for (const recipient of recipients) {
     const local = localPartAt(recipient, domain);
     if (!local) continue;
     if (local === 'me') {

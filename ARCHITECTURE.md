@@ -37,11 +37,14 @@ three actions, in order:
    address, requires DMARC pass and clean spam/virus verdicts, finds the sender (a registered,
    enabled user, or the owner of a verified extra sender address), resolves each recipient (`me@` → the sender's Inbox, `<name>@` → the list in
    `TasklisterMailboxes`, only if the sender is a member) and counts the sender's mails per hour.
+   The From address counts only if it is unambiguous (`eventSender`): one From header with one plain address,
+   no other address in the name or a comment, in the domain SES reports it checked DMARC for.
    Anything that fails returns `STOP_RULE_SET`: the mail is dropped, never bounced, so nobody can
    tell which check failed. SES accepts the whole domain for exactly this reason.
 2. **S3**: the raw mail, expiring after a day.
 3. **`ProcessFn`** (asynchronous, no retries so an item is never added twice). Repeats the
-   checks, parses the mail (subject → title, plain text → notes), looks the link up when the title is a link
+   checks, requires the stored message to have the same single From address (the event cuts headers off at 10 KB;
+   a claim code in such a mail is verified here instead of in the gate), parses the mail (subject → title, plain text → notes), looks the link up when the title is a link
    and there are no notes (the code behind `linkPreview`), creates the item, attaches its PDFs (see Attachments) and deletes the object.
 
 SES allows one active receipt rule set per region and account, so the stack activates its own

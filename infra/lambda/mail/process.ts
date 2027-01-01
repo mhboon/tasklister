@@ -2,10 +2,11 @@ import { DeleteObjectCommand, GetObjectCommand, S3Client } from '@aws-sdk/client
 import type { SESEvent } from 'aws-lambda';
 import { simpleParser } from 'mailparser';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, cleanFileName, storeAttachment } from '../shared/attachments';
-import { buildItemText, isAuthentic, needsLookup, pickPdfAttachments } from '../shared/inbound';
+import { buildItemText, eventSender, isAuthentic, needsLookup, pickPdfAttachments, rawSender } from '../shared/inbound';
 import { putItem } from '../shared/items';
 import { resolveMail } from '../shared/mail-resolve';
 import { fetchPreview } from '../shared/preview-fetch';
+import { extractClaimCode, verifyClaim } from '../shared/senders';
 import { composeSharedItem } from '../shared/share-format';
 
 const s3 = new S3Client({});
@@ -13,7 +14,8 @@ const PREFIX = 'mail/';
 
 /**
  * Turns an accepted mail into items. The gate already approved it; the checks
- * are repeated here so this function is safe on its own.
+ * are repeated here so this function is safe on its own, and the sender is
+ * checked against the message itself: the event may not hold every header.
  */
 export async function handler(event: SESEvent): Promise<void> {
   const message = event.Records[0].ses;
@@ -23,11 +25,18 @@ export async function handler(event: SESEvent): Promise<void> {
   const Key = `${PREFIX}${message.mail.messageId}`;
   try {
     if (!isAuthentic(message.receipt)) return;
-    const target = await resolveMail(message, domain);
-    if (!target) return;
+    const from = eventSender(message.mail);
+    if (!from) return;
 
     const raw = await s3.send(new GetObjectCommand({ Bucket: bucket, Key }));
     const parsed = await simpleParser(Buffer.from(await raw.Body!.transformToByteArray()));
+    if (rawSender(parsed.headerLines) !== from) return;
+    // Only a claim the gate could not decide on gets here; it creates no item either.
+    const code = extractClaimCode(message.mail.commonHeaders?.subject);
+    if (code && (await verifyClaim(code, from))) return;
+    const target = await resolveMail(from, message.receipt.recipients, domain);
+    if (!target) return;
+
     let { title, notes } = buildItemText(parsed.subject, parsed.text);
     if (!title) return;
     if (needsLookup(title, notes)) {
