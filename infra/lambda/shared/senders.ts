@@ -77,6 +77,14 @@ export const sendersOf = (userId: string) =>
     ExpressionAttributeValues: { ':u': userId },
   });
 
+/** The pending, unexpired claim `code` stands for, if it was made for this address. */
+export async function findLiveClaim(code: string, from: string, now = Date.now()): Promise<SenderRow | undefined> {
+  const claim = (await ddb.send(new GetCommand({ TableName: tables.mailboxes, Key: { name: claimKey(code) } }))).Item as
+    | SenderRow
+    | undefined;
+  return claim?.kind === 'CLAIM' && claim.email === normEmail(from) && claimIsLive(claim, now) ? claim : undefined;
+}
+
 /**
  * A mail from `from` (already known to pass DMARC) quoting `code`. Makes the address a
  * verified alias of whoever requested the code. False in every other case, including a
@@ -85,10 +93,8 @@ export const sendersOf = (userId: string) =>
  */
 export async function verifyClaim(code: string, from: string, now = Date.now()): Promise<boolean> {
   const email = normEmail(from);
-  const claim = (await ddb.send(new GetCommand({ TableName: tables.mailboxes, Key: { name: claimKey(code) } }))).Item as
-    | SenderRow
-    | undefined;
-  if (!claim || claim.kind !== 'CLAIM' || claim.email !== email || !claimIsLive(claim, now)) return false;
+  const claim = await findLiveClaim(code, from, now);
+  if (!claim) return false;
   if ((await userByEmail(email)) || (await findAlias(email))) return false;
   try {
     await ddb.send(

@@ -19,6 +19,85 @@ test('addresses are parsed from header values', () => {
   assert.equal(parseAddress(undefined), null);
 });
 
+test('the usual ways to write a From header give its address', () => {
+  for (const ok of [
+    'jane@example.com',
+    '<jane@example.com>',
+    '  JANE@Example.Com ',
+    'Jane Doe <jane@example.com>',
+    '"Jane Doe" <jane@example.com>',
+    '"Doe, Jane" <jane@example.com>',
+    'Doe, Jane <jane@example.com>',
+    '"Jane \\"JD\\" Doe (Work)" <jane@example.com>',
+    '"jane@example.com" <jane@example.com>',
+    "'jane@example.com' <jane@example.com>",
+    '"Jane @ Example" <jane@example.com>',
+    'jane@example.com (Jane Doe)',
+    '=?UTF-8?Q?Jan=C3=A9_Doe?= <jane@example.com>',
+    '=?utf-8?B?SmFuw6k=?= =?utf-8?B?IERvZQ==?= <jane@example.com>',
+    'Jané Doe 🎉 <jane@example.com>',
+    '"Jane Doe"\r\n <jane@example.com>',
+    'Jane\r\n\tDoe <jane@example.com>',
+  ]) {
+    assert.equal(parseAddress(ok), 'jane@example.com', JSON.stringify(ok));
+  }
+  assert.equal(parseAddress("o'brien+lists.x_y@mail.example.co.uk"), "o'brien+lists.x_y@mail.example.co.uk");
+  assert.equal(parseAddress('jane@xn--bcher-kva.example'), 'jane@xn--bcher-kva.example');
+});
+
+test('a From header that could be read as another address gives none', () => {
+  for (const bad of [
+    // a second address in a quoted name, a comment or an unquoted name
+    '"<jane@example.com>" <x@other.example>',
+    '"jane@example.com" <x@other.example>',
+    '"\\"<jane@example.com>\\"" <x@other.example>',
+    '(<jane@example.com>) x@other.example',
+    'x@other.example (<jane@example.com>)',
+    'jane@example.com (x@other.example)',
+    '"<x@other.example>" <jane@example.com>',
+    '"jane@example.com.other.example" <jane@example.com>',
+    'jane@example.com <x@other.example>',
+    // several addresses, groups, routes
+    '<jane@example.com> <x@other.example>',
+    'jane@example.com, x@other.example',
+    'jane@example.com; x@other.example',
+    'Team: jane@example.com;',
+    'Team:;',
+    '<@other.example:jane@example.com>',
+    // broken syntax
+    '<jane@example.com',
+    'jane@example.com>',
+    '<<jane@example.com>>',
+    '<jane@example.com> x',
+    'Jane jane@example.com',
+    'jane@example.com,',
+    '"Jane <jane@example.com>',
+    'jane@example.com@other.example',
+    'jane(x)@example.com',
+    'jane@example',
+    '<>',
+    'jane@example.com\r\nFrom: x@other.example',
+    'jane@example.com\0',
+    // quoted local parts, address literals, non-ASCII look-alikes
+    '"jane@example.com"@other.example',
+    '<"<jane@example.com>"@other.example>',
+    '"jane"@example.com',
+    'jane@[192.0.2.1]',
+    'j\u0430ne@example.com', // Cyrillic a
+    'jane@ex\u0430mple.com',
+    'mar\u212A@example.com', // Kelvin sign, lowercased to a plain k
+    'jane\uFF20example.com', // fullwidth @
+    'jane\u200b@example.com',
+  ]) {
+    assert.equal(parseAddress(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('an encoded display name is never decoded into an address', () => {
+  assert.equal(parseAddress('=?utf-8?Q?=3Cjane=40example.com=3E?= <x@other.example>'), 'x@other.example');
+  assert.equal(parseAddress('=?utf-8?Q?jane=40example.com?='), null);
+});
+
 test('only addresses at our mail domain have a local part', () => {
   assert.equal(localPartAt('Me@Lists.Example.com', 'lists.example.com'), 'me');
   assert.equal(localPartAt('groceries@lists.example.com', 'lists.example.com'), 'groceries');

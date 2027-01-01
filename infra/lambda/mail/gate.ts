@@ -1,6 +1,6 @@
 import type { SESEvent } from 'aws-lambda';
-import { isAuthentic, parseAddress } from '../shared/inbound';
-import { extractClaimCode, verifyClaim } from '../shared/senders';
+import { eventSender, isAuthentic } from '../shared/inbound';
+import { extractClaimCode, findLiveClaim, verifyClaim } from '../shared/senders';
 import { resolveMail, takeMailAllowance } from '../shared/mail-resolve';
 
 type Disposition = { disposition: 'CONTINUE' | 'STOP_RULE_SET' };
@@ -23,11 +23,19 @@ export async function handler(event: SESEvent): Promise<Disposition> {
     const domain = process.env.MAIL_DOMAIN;
     if (!domain) return decide(STOP, 'no-domain-config');
     if (!isAuthentic(message.receipt)) return decide(STOP, 'not-authentic');
+    // DMARC is evaluated for the visible From address, so that is the identity we trust.
+    const from = eventSender(message.mail);
+    if (!from) return decide(STOP, 'unclear-sender');
     // A mail that proves an extra sender address is used up here and creates no item.
     const code = extractClaimCode(message.mail.commonHeaders?.subject);
-    const from = parseAddress(message.mail.commonHeaders?.from?.[0]);
-    if (code && from && (await verifyClaim(code, from))) return decide(STOP, 'sender-verified');
-    const target = await resolveMail(message, domain);
+    if (code && message.mail.headersTruncated) {
+      // Not all headers are visible here, so the processor verifies it against the whole message.
+      const claim = await findLiveClaim(code, from);
+      if (claim) return (await takeMailAllowance(claim.userId)) ? decide({ disposition: 'CONTINUE' }, 'claim') : decide(STOP, 'rate-limited');
+    } else if (code && (await verifyClaim(code, from))) {
+      return decide(STOP, 'sender-verified');
+    }
+    const target = await resolveMail(from, message.receipt.recipients, domain);
     if (!target) return decide(STOP, 'no-target');
     if (!(await takeMailAllowance(target.userId))) return decide(STOP, 'rate-limited');
     return decide({ disposition: 'CONTINUE' }, 'ok');
