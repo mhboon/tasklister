@@ -17,7 +17,7 @@ EventBridge (daily 03:00 UTC) ──► RecurringFn (Lambda) ──► DynamoDB
 | `TasklisterBackendStack` | eu-west-1 | tables, Cognito, AppSync, ApiFn, RecurringFn + schedule, the attachments bucket |
 | `TasklisterCertStack` | us-east-1 | ACM certificate for `<your-domain>` (CloudFront requires us-east-1), DNS-validated in the existing `<your-zone>` zone |
 | `TasklisterWebStack` | eu-west-1 | S3, CloudFront + security headers/CSP, Route 53 A/AAAA, deploy of `web/dist` |
-| `TasklisterMailStack` | eu-west-1 | items by email: S3 bucket (mail kept ≤1 day), SES receipt rule set (made the active one), `GateFn` + `ProcessFn`, MX record for the site domain |
+| `TasklisterMailStack` | eu-west-1 | items by email: S3 bucket (mail kept ≤1 day), SES receipt rule set (made the active one), `GateFn` + `ProcessFn`, MX record for the site domain; zone-wide SPF/DMARC (nothing may send mail) and CAA (only Amazon may issue certificates) |
 | `TasklisterMcpStack` | eu-west-1 | the MCP connector: `McpFn` behind an HTTP API at `mcp.<your-domain>` (own certificate, execute-api address off, throttled), Route 53 alias |
 | `TasklisterGithubOidcStack` | eu-west-1 | one-time: deploy role for GitHub Actions. Reuses the account's existing GitHub OIDC provider (an account can have only one) |
 
